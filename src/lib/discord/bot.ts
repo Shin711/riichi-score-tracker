@@ -76,10 +76,10 @@ async function botFetch(
       ...init,
       headers: {
         authorization: `Bot ${token}`,
-        // Multipart bodies carry a generated boundary in their content-type, so
-        // fetch has to set that header itself — forcing JSON here would corrupt
-        // every attachment upload.
-        ...(init.body instanceof FormData ? {} : { "content-type": "application/json" }),
+        // Only set JSON content-type when sending a JSON string body; bodyless
+        // DELETEs (e.g. leaving a guild) fail with 400 if forced to JSON, and
+        // FormData uploads need fetch to set the multipart boundary itself.
+        ...(typeof init.body === "string" ? { "content-type": "application/json" } : {}),
         ...init.headers,
       },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

@@ -120,9 +120,9 @@ function clampDescription(text: string, closing = ""): string {
 }
 
 /**
- * Standings as a list of Discord messages, posted in order: the ranked table
- * in pages of LEADERBOARD_PAGE_SIZE, then the not-yet-ranked players in their
- * own post(s). There is always at least one message.
+ * Standings as a list of Discord messages. Not-yet-ranked players go out
+ * first; the ranked table (pages of LEADERBOARD_PAGE_SIZE) is last, so opening
+ * the channel lands on the scoring. There is always at least one message.
  */
 export function buildLeaderboardWebhookPayloads(
   input: LeaderboardMessageInput,
@@ -141,6 +141,22 @@ export function buildLeaderboardWebhookPayloads(
   const timestamp = now.toISOString();
 
   const payloads: DiscordWebhookPayload[] = [];
+
+  const unrankedPages = paginate(unranked);
+  unrankedPages.forEach((page, index) => {
+    payloads.push({
+      embeds: [
+        {
+          title: `Not ranked yet — under ${input.minGamesForRank} games${pageSuffix(index, unrankedPages.length)}`,
+          url,
+          description: clampDescription(unrankedLines(page, input.minGamesForRank)),
+          color: EMBED_COLOR,
+          footer: { text: `${SITE_NAME} · ${unranked.length} not ranked yet` },
+          timestamp,
+        },
+      ],
+    });
+  });
 
   const rankedPages = paginate(ranked);
   if (rankedPages.length === 0) {
@@ -169,22 +185,6 @@ export function buildLeaderboardWebhookPayloads(
           footer: {
             text: `${SITE_NAME} · ${games} this month · ${ranked.length} ranked · ${scoring}`,
           },
-          timestamp,
-        },
-      ],
-    });
-  });
-
-  const unrankedPages = paginate(unranked);
-  unrankedPages.forEach((page, index) => {
-    payloads.push({
-      embeds: [
-        {
-          title: `Not ranked yet — under ${input.minGamesForRank} games${pageSuffix(index, unrankedPages.length)}`,
-          url,
-          description: clampDescription(unrankedLines(page, input.minGamesForRank)),
-          color: EMBED_COLOR,
-          footer: { text: `${SITE_NAME} · ${unranked.length} not ranked yet` },
           timestamp,
         },
       ],

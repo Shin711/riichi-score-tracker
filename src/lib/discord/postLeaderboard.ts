@@ -45,9 +45,9 @@ async function deleteAll(webhook: DiscordWebhook, messageIds: string[]): Promise
 }
 
 /**
- * Posts the current month's standings to Discord (one message per 50 ranked
- * players, then the unranked players in their own post) and deletes the
- * previous set, so the channel holds exactly one leaderboard at the bottom.
+ * Posts the current month's standings to Discord (unranked players first, then
+ * one message per 50 ranked players) and deletes the previous set, so the
+ * channel opens on the ranked scoring.
  *
  * Posts before deleting: if Discord rejects any new message, the ones already
  * posted this run are removed and the old set stays up, which beats leaving

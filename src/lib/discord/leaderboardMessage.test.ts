@@ -41,14 +41,14 @@ function embed(payload: ReturnType<typeof build>[number]) {
 }
 
 describe("buildLeaderboardWebhookPayloads", () => {
-  it("fits a short leaderboard in one post, with unranked players in a second", () => {
+  it("posts unranked players first and the ranked scoring last", () => {
     const payloads = build(10, 3);
     assert.equal(payloads.length, 2);
-    assert.equal(embed(payloads[0]).title, "November 2026 Leaderboard");
-    assert.match(embed(payloads[0]).description!, /Player 9/);
-    assert.doesNotMatch(embed(payloads[0]).description!, /Player 10/);
-    assert.match(embed(payloads[1]).title!, /^Not ranked yet/);
-    assert.match(embed(payloads[1]).description!, /Player 12/);
+    assert.match(embed(payloads[0]).title!, /^Not ranked yet/);
+    assert.match(embed(payloads[0]).description!, /Player 12/);
+    assert.equal(embed(payloads[1]).title, "November 2026 Leaderboard");
+    assert.match(embed(payloads[1]).description!, /Player 9/);
+    assert.doesNotMatch(embed(payloads[1]).description!, /Player 10/);
   });
 
   it("splits ranked players into pages of 50 with continuing rank numbers", () => {
@@ -67,18 +67,20 @@ describe("buildLeaderboardWebhookPayloads", () => {
     }
   });
 
-  it("paginates the unranked post too", () => {
+  it("paginates the unranked post too, still ahead of the ranked scoring", () => {
     const payloads = build(1, LEADERBOARD_PAGE_SIZE + 5);
     assert.equal(payloads.length, 3);
-    assert.match(embed(payloads[1]).title!, /\(1\/2\)$/);
-    assert.equal(embed(payloads[1]).description!.split("\n").length, LEADERBOARD_PAGE_SIZE);
-    assert.equal(embed(payloads[2]).description!.split("\n").length, 5);
+    assert.match(embed(payloads[0]).title!, /\(1\/2\)$/);
+    assert.equal(embed(payloads[0]).description!.split("\n").length, LEADERBOARD_PAGE_SIZE);
+    assert.equal(embed(payloads[1]).description!.split("\n").length, 5);
+    assert.equal(embed(payloads[2]).title, "November 2026 Leaderboard");
   });
 
-  it("still posts the standings header when nobody is ranked", () => {
+  it("still posts the standings header last when nobody is ranked", () => {
     const payloads = build(0, 2);
     assert.equal(payloads.length, 2);
-    assert.match(embed(payloads[0]).description!, /No one has hit/);
+    assert.match(embed(payloads[0]).title!, /^Not ranked yet/);
+    assert.match(embed(payloads[1]).description!, /No one has hit/);
   });
 
   it("posts a single message when everyone is ranked", () => {

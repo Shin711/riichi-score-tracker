@@ -118,6 +118,27 @@ export async function postWebhookMessage(
   return { id: data.id, channelId: data.channel_id ?? null };
 }
 
+/** Reads the target channel id from a webhook URL without posting anything. */
+export async function getWebhookChannelId(webhook: DiscordWebhook): Promise<string | null> {
+  const response = await discordFetch(webhook.url, { method: "GET" });
+  if (!response.ok) return null;
+  const data = (await response.json().catch(() => ({}))) as { channel_id?: string };
+  return data.channel_id ?? null;
+}
+
+/** Permanently deletes an incoming webhook via its URL token. */
+export async function deleteDiscordWebhook(webhook: DiscordWebhook): Promise<boolean> {
+  const response = await discordFetch(webhook.url, { method: "DELETE" });
+  if (response.status === 404) return false;
+  if (!response.ok) {
+    throw new DiscordWebhookError(
+      await errorMessage(response, "Discord rejected the webhook removal"),
+      response.status
+    );
+  }
+  return true;
+}
+
 /**
  * Deletes a message this webhook posted. Returns false when it was already gone
  * (someone cleared the channel by hand) — that is not an error worth surfacing.

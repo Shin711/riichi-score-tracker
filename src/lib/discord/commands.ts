@@ -111,7 +111,7 @@ export async function registerClubCommands(
   };
 }
 
-/** Drops the club commands from another bot application (e.g. moving off the quiz bot). */
+/** Drops the club commands from a retired bot application during consolidation. */
 export async function unregisterClubCommands(
   guildId: string,
   botToken: string,

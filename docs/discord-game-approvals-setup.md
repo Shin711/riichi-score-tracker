@@ -14,7 +14,7 @@ Editing or removing a recorded game on the website no longer happens straight aw
 
 ## Setup
 
-This reuses the quiz bot. If the quiz is set up, `DISCORD_BOT_TOKEN`, `DISCORD_PUBLIC_KEY` and the interactions endpoint are already in place (see [`discord-scoring-quiz-setup.md`](discord-scoring-quiz-setup.md)).
+This uses the `Flushing Riichi Club` bot. If the bot is already set up, `DISCORD_BOT_TOKEN`, `DISCORD_PUBLIC_KEY` and the interactions endpoint are already in place (see [`discord-scoring-quiz-setup.md`](discord-scoring-quiz-setup.md)).
 
 ### Step 1: Make the approval channel
 

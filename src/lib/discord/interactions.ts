@@ -59,13 +59,26 @@ export const TextInputStyle = {
   Paragraph: 2,
 } as const;
 
+/** Public key for the `Flushing Riichi Club` Discord application. */
 export function getApplicationPublicKey(): string | null {
   return process.env.DISCORD_PUBLIC_KEY?.trim() || null;
 }
 
-/** Public key for the separate `/player` Discord application, when configured. */
+/**
+ * Legacy public key (`DISCORD_PLAYER_PUBLIC_KEY`) accepted only for in-flight
+ * slash commands or `/import` drafts while retiring the old second bot.
+ */
 export function getPlayerPublicKey(): string | null {
   return process.env.DISCORD_PLAYER_PUBLIC_KEY?.trim() || null;
+}
+
+export function isAuthorizedInteractionSigner(options: {
+  signedByMain: boolean;
+  signedByLegacyPlayer: boolean;
+  isClubCommandInteraction: boolean;
+}): boolean {
+  if (options.signedByMain) return true;
+  return options.isClubCommandInteraction && options.signedByLegacyPlayer;
 }
 
 /**

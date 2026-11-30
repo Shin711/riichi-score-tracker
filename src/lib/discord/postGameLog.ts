@@ -1,6 +1,11 @@
 import { after } from "next/server";
 
-import { getBotToken, getGameLogChannelId, postChannelMessage } from "@/lib/discord/bot";
+import {
+  DiscordBotError,
+  getBotToken,
+  getGameLogChannelId,
+  postChannelMessage,
+} from "@/lib/discord/bot";
 import {
   buildGameLogWebhookPayload,
   type GameLogOptions,
@@ -14,7 +19,8 @@ import type { MajsoulGameStats } from "@/lib/majsoul/stats";
  * been sent, so a slow or broken Discord never delays (or fails) recording it.
  *
  * Prefers the `Flushing Riichi Club` bot (`DISCORD_BOT_TOKEN` +
- * `DISCORD_LOG_CHANNEL_ID`) and falls back to `DISCORD_LOG_WEBHOOK_URL`.
+ * `DISCORD_LOG_CHANNEL_ID`) and falls back to `DISCORD_LOG_WEBHOOK_URL` if
+ * unset or if the bot has not been granted channel posting permissions yet.
  */
 export function postGameLogAfterResponse(
   row: GameLogRow,
@@ -23,15 +29,31 @@ export function postGameLogAfterResponse(
 ): void {
   const channelId = getGameLogChannelId();
   const useBot = Boolean(channelId && getBotToken());
-  const webhook = useBot ? null : getGameLogWebhook();
+  const webhook = getGameLogWebhook();
   if (!useBot && !webhook) return;
 
   after(async () => {
     try {
       const payload = buildGameLogWebhookPayload(row, stats, options);
       if (useBot && channelId) {
-        await postChannelMessage(channelId, payload);
-      } else if (webhook) {
+        try {
+          await postChannelMessage(channelId, payload);
+          return;
+        } catch (e) {
+          if (
+            webhook &&
+            e instanceof DiscordBotError &&
+            (e.status === 403 || e.status === 404)
+          ) {
+            console.warn(
+              `[discord] bot lacks permission in game-log channel ${channelId}; falling back to webhook`
+            );
+          } else {
+            throw e;
+          }
+        }
+      }
+      if (webhook) {
         await postWebhookMessage(webhook, payload);
       }
     } catch (e) {

@@ -3,6 +3,7 @@ import { after } from "next/server";
 
 import {
   deleteChannelMessage,
+  DiscordBotError,
   getBotToken,
   getLeaderboardChannelId,
   postChannelMessage,
@@ -144,11 +145,21 @@ export async function syncDiscordLeaderboardMessage(
   supabase: SupabaseClient
 ): Promise<DiscordLeaderboardSyncResult> {
   const channelId = getLeaderboardChannelId();
+  const webhook = getLeaderboardWebhook();
   if (channelId && getBotToken()) {
-    return syncViaBotChannel(supabase, channelId);
+    try {
+      return await syncViaBotChannel(supabase, channelId);
+    } catch (e) {
+      if (webhook && e instanceof DiscordBotError && (e.status === 403 || e.status === 404)) {
+        console.warn(
+          `[discord] bot lacks permission in leaderboard channel ${channelId}; falling back to webhook`
+        );
+      } else {
+        throw e;
+      }
+    }
   }
 
-  const webhook = getLeaderboardWebhook();
   if (!webhook) {
     return {
       status: "skipped",

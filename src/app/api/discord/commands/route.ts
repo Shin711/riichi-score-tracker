@@ -2,73 +2,182 @@ import { NextResponse } from "next/server";
 
 import { authorizeCron } from "@/lib/cron/auth";
 import {
+  checkBotChannelAccess,
+  CLUB_BOT_NAME,
+  getApprovalChannelId,
+  getBotApplicationId,
   getBotToken,
   getChannelGuildId,
+  getGameLogChannelId,
   getGuildId,
+  getLeaderboardChannelId,
   getPlayerBotToken,
   getQuizChannelId,
+  leaveGuild,
+  syncBotIdentity,
+  type BotChannelAccess,
 } from "@/lib/discord/bot";
 import { registerClubCommands, unregisterClubCommands } from "@/lib/discord/commands";
+import {
+  deleteDiscordWebhook,
+  getGameLogWebhook,
+  getLeaderboardWebhook,
+  getWebhookChannelId,
+} from "@/lib/discord/webhook";
 
-async function resolveClubGuildId(playerToken: string): Promise<string | null> {
+async function resolveClubGuildId(
+  botToken: string,
+  legacyPlayerToken: string | null
+): Promise<string | null> {
   const explicit = getGuildId();
   if (explicit) return explicit;
 
-  const channelId = getQuizChannelId();
-  if (!channelId) return null;
+  const candidateChannels = [
+    getQuizChannelId(),
+    getApprovalChannelId(),
+    getLeaderboardChannelId(),
+    getGameLogChannelId(),
+  ].filter((id): id is string => Boolean(id));
 
-  const fromPlayerBot = await getChannelGuildId(channelId, playerToken);
-  if (fromPlayerBot) return fromPlayerBot;
+  for (const channelId of candidateChannels) {
+    const fromMainBot = await getChannelGuildId(channelId, botToken);
+    if (fromMainBot) return fromMainBot;
+    if (legacyPlayerToken) {
+      const fromLegacyBot = await getChannelGuildId(channelId, legacyPlayerToken);
+      if (fromLegacyBot) return fromLegacyBot;
+    }
+  }
 
-  const quizToken = getBotToken();
-  return quizToken ? getChannelGuildId(channelId, quizToken) : null;
+  return null;
 }
 
 /**
- * Registers `/player` and `/import` on the dedicated club bot (`DISCORD_PLAYER_BOT_TOKEN`),
- * and removes any leftover copies from `DISCORD_BOT_TOKEN` (the quiz bot).
+ * Registers `/player` and `/import` on the consolidated `Flushing Riichi Club`
+ * bot (`DISCORD_BOT_TOKEN`), syncs its Discord display name, checks channel
+ * permissions, and cleans up any leftover commands on `DISCORD_PLAYER_BOT_TOKEN`.
  *
- * Called by hand after deploy:
+ * Passing `?retireLegacy=1` also removes the retired second bot from the guild
+ * and deletes the legacy leaderboard/game-log webhooks once channel access is
+ * confirmed.
+ *
+ * Called after deploy:
  *   curl -H "Authorization: Bearer $CRON_SECRET" -X POST …/api/discord/commands
  */
 export async function POST(req: Request) {
   const denied = authorizeCron(req);
   if (denied) return denied;
 
-  const playerToken = getPlayerBotToken();
-  if (!playerToken) {
+  const botToken = getBotToken();
+  if (!botToken) {
     return NextResponse.json(
       {
         error:
-          "DISCORD_PLAYER_BOT_TOKEN is not set. Use a separate Discord application so /player does not reply as the quiz bot.",
+          "DISCORD_BOT_TOKEN is not set. Configure the Flushing Riichi Club bot token before registering commands.",
       },
       { status: 503 }
     );
   }
 
   try {
-    const guildId = await resolveClubGuildId(playerToken);
+    const legacyPlayerToken = getPlayerBotToken();
+    const guildId = await resolveClubGuildId(botToken, legacyPlayerToken);
     if (!guildId) {
       return NextResponse.json(
         {
           error:
-            "Set DISCORD_GUILD_ID (or let a configured bot see DISCORD_QUIZ_CHANNEL_ID) so the server can be identified.",
+            "Set DISCORD_GUILD_ID (or let Flushing Riichi Club see a configured Discord channel) so the server can be identified.",
         },
         { status: 502 }
       );
     }
 
-    const { applicationId, commands } = await registerClubCommands(guildId, playerToken);
+    const [{ applicationId, commands }, botIdentity] = await Promise.all([
+      registerClubCommands(guildId, botToken),
+      syncBotIdentity(guildId, botToken, CLUB_BOT_NAME),
+    ]);
 
-    const quizToken = getBotToken();
-    let removedFromQuizBot = false;
-    if (quizToken) {
-      removedFromQuizBot = await unregisterClubCommands(guildId, quizToken, applicationId).catch(
-        () => false
-      );
+    let removedFromLegacyBot = false;
+    if (legacyPlayerToken) {
+      removedFromLegacyBot = await unregisterClubCommands(
+        guildId,
+        legacyPlayerToken,
+        applicationId
+      ).catch(() => false);
     }
 
-    return NextResponse.json({ ok: true, guildId, applicationId, commands, removedFromQuizBot });
+    const leaderboardWebhook = getLeaderboardWebhook();
+    const gameLogWebhook = getGameLogWebhook();
+    const [leaderboardChannelId, gameLogChannelId] = await Promise.all([
+      getLeaderboardChannelId() ??
+        (leaderboardWebhook ? getWebhookChannelId(leaderboardWebhook) : Promise.resolve(null)),
+      getGameLogChannelId() ??
+        (gameLogWebhook ? getWebhookChannelId(gameLogWebhook) : Promise.resolve(null)),
+    ]);
+
+    const namedChannels = {
+      quiz: getQuizChannelId(),
+      approval: getApprovalChannelId(),
+      leaderboard: leaderboardChannelId,
+      gameLog: gameLogChannelId,
+    };
+    const channelEntries = await Promise.all(
+      (Object.entries(namedChannels) as Array<[keyof typeof namedChannels, string | null]>).map(
+        async ([key, channelId]): Promise<[string, BotChannelAccess | null]> => {
+          if (!channelId) return [key, null];
+          const access = await checkBotChannelAccess(guildId, botIdentity.id, channelId, botToken);
+          return [key, access];
+        }
+      )
+    );
+    const channels = Object.fromEntries(channelEntries) as Record<
+      keyof typeof namedChannels,
+      BotChannelAccess | null
+    >;
+
+    const retireLegacy = new URL(req.url).searchParams.get("retireLegacy") === "1";
+    let retired:
+      | {
+          legacyBotLeftGuild: boolean;
+          deletedLeaderboardWebhook: boolean;
+          deletedGameLogWebhook: boolean;
+        }
+      | undefined;
+
+    if (retireLegacy) {
+      let legacyBotLeftGuild = false;
+      if (legacyPlayerToken) {
+        const legacyAppId = await getBotApplicationId(legacyPlayerToken).catch(() => null);
+        if (legacyAppId && legacyAppId !== applicationId) {
+          legacyBotLeftGuild = await leaveGuild(guildId, legacyPlayerToken).catch(() => false);
+        }
+      }
+
+      const deletedLeaderboardWebhook =
+        leaderboardWebhook && channels.leaderboard?.canPost
+          ? await deleteDiscordWebhook(leaderboardWebhook).catch(() => false)
+          : false;
+      const deletedGameLogWebhook =
+        gameLogWebhook && channels.gameLog?.canPost
+          ? await deleteDiscordWebhook(gameLogWebhook).catch(() => false)
+          : false;
+
+      retired = {
+        legacyBotLeftGuild,
+        deletedLeaderboardWebhook,
+        deletedGameLogWebhook,
+      };
+    }
+
+    return NextResponse.json({
+      ok: true,
+      guildId,
+      applicationId,
+      botIdentity,
+      commands,
+      removedFromLegacyBot,
+      channels,
+      ...(retired ? { retired } : {}),
+    });
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to register the command." },

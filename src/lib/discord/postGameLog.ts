@@ -1,5 +1,6 @@
 import { after } from "next/server";
 
+import { getBotToken, getGameLogChannelId, postChannelMessage } from "@/lib/discord/bot";
 import {
   buildGameLogWebhookPayload,
   type GameLogOptions,
@@ -11,19 +12,28 @@ import type { MajsoulGameStats } from "@/lib/majsoul/stats";
 /**
  * Queues a post of this game to the Discord log channel once the response has
  * been sent, so a slow or broken Discord never delays (or fails) recording it.
- * A no-op when DISCORD_LOG_WEBHOOK_URL is not set.
+ *
+ * Prefers the `Flushing Riichi Club` bot (`DISCORD_BOT_TOKEN` +
+ * `DISCORD_LOG_CHANNEL_ID`) and falls back to `DISCORD_LOG_WEBHOOK_URL`.
  */
 export function postGameLogAfterResponse(
   row: GameLogRow,
   stats: MajsoulGameStats | null = null,
   options: GameLogOptions = {}
 ): void {
-  const webhook = getGameLogWebhook();
-  if (!webhook) return;
+  const channelId = getGameLogChannelId();
+  const useBot = Boolean(channelId && getBotToken());
+  const webhook = useBot ? null : getGameLogWebhook();
+  if (!useBot && !webhook) return;
 
   after(async () => {
     try {
-      await postWebhookMessage(webhook, buildGameLogWebhookPayload(row, stats, options));
+      const payload = buildGameLogWebhookPayload(row, stats, options);
+      if (useBot && channelId) {
+        await postChannelMessage(channelId, payload);
+      } else if (webhook) {
+        await postWebhookMessage(webhook, payload);
+      }
     } catch (e) {
       console.error("[discord] game log post failed:", e);
     }

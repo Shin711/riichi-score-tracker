@@ -12,6 +12,7 @@
 import { createClient } from "@supabase/supabase-js";
 import WebSocket from "ws";
 
+import { getBotToken, getGameLogChannelId, postChannelMessage } from "../src/lib/discord/bot";
 import { buildGameLogWebhookPayload } from "../src/lib/discord/gameLogMessage";
 import { getGameLogWebhook, postWebhookMessage } from "../src/lib/discord/webhook";
 import type { ImportedGameRow } from "../src/lib/imports/types";
@@ -95,8 +96,14 @@ async function main() {
     realtime: { transport: WebSocket as never },
   });
 
-  const webhook = getGameLogWebhook();
-  if (post && !webhook) throw new Error("DISCORD_LOG_WEBHOOK_URL is not set or not a webhook URL.");
+  const logChannelId = getGameLogChannelId();
+  const useBot = Boolean(logChannelId && getBotToken());
+  const webhook = useBot ? null : getGameLogWebhook();
+  if (post && !useBot && !webhook) {
+    throw new Error(
+      "Set DISCORD_LOG_CHANNEL_ID + DISCORD_BOT_TOKEN (or DISCORD_LOG_WEBHOOK_URL) before running with --post."
+    );
+  }
 
   const { startIso } = getMonthPeriodBounds(
     LEADERBOARD_SEASON_START_YEAR,
@@ -119,13 +126,16 @@ async function main() {
     const payload = buildGameLogWebhookPayload(row, statsById.get(row.id) ?? null);
     const embed = payload.embeds![0];
 
-    if (!post || !webhook) {
+    if (!post) {
       console.log(`\n${embed.title}  <${embed.url}>\n${embed.description}`);
       for (const field of embed.fields ?? []) console.log(`${field.name}\n${field.value}`);
       continue;
     }
 
-    const message = await postWebhookMessage(webhook, payload);
+    const message =
+      useBot && logChannelId
+        ? await postChannelMessage(logChannelId, payload)
+        : await postWebhookMessage(webhook!, payload);
     console.log(`Posted ${embed.title} (${message.id})`);
     await sleep(POST_INTERVAL_MS);
   }

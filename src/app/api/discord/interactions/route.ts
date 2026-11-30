@@ -22,6 +22,7 @@ import {
   InteractionResponseType,
   InteractionType,
   interactionUser,
+  isAuthorizedInteractionSigner,
   modalValues,
   verifyInteractionSignatureWithKey,
   type Interaction,
@@ -57,22 +58,22 @@ export const maxDuration = 60;
  */
 export async function POST(req: Request) {
   const started = Date.now();
-  const quizKey = getApplicationPublicKey();
-  const playerKey = getPlayerPublicKey();
-  if (!quizKey && !playerKey) {
-    console.error("[discord] neither DISCORD_PUBLIC_KEY nor DISCORD_PLAYER_PUBLIC_KEY is set");
+  const mainKey = getApplicationPublicKey();
+  const legacyPlayerKey = getPlayerPublicKey();
+  if (!mainKey && !legacyPlayerKey) {
+    console.error("[discord] DISCORD_PUBLIC_KEY is not set");
     return NextResponse.json({ error: "Discord public key is not set." }, { status: 503 });
   }
 
   // The signature covers the exact bytes Discord sent, so verify before parsing.
   const rawBody = await req.text();
-  const [signedByPlayer, signedByQuiz] = await Promise.all([
-    verifyInteractionSignatureWithKey(req, rawBody, playerKey),
-    playerKey && quizKey === playerKey
-      ? Promise.resolve(false)
-      : verifyInteractionSignatureWithKey(req, rawBody, quizKey),
+  const [signedByMain, signedByLegacyPlayer] = await Promise.all([
+    verifyInteractionSignatureWithKey(req, rawBody, mainKey),
+    legacyPlayerKey && legacyPlayerKey !== mainKey
+      ? verifyInteractionSignatureWithKey(req, rawBody, legacyPlayerKey)
+      : Promise.resolve(false),
   ]);
-  if (!signedByPlayer && !signedByQuiz) {
+  if (!signedByMain && !signedByLegacyPlayer) {
     console.warn("[discord] invalid request signature", { ms: Date.now() - started });
     return new NextResponse("invalid request signature", { status: 401 });
   }
@@ -88,17 +89,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ type: InteractionResponseType.Pong });
   }
 
-  const isPlayerInteraction =
+  const isClubCommandInteraction =
     interaction.type === InteractionType.ApplicationCommandAutocomplete ||
     interaction.type === InteractionType.ApplicationCommand ||
     isImportControlId(interaction.data?.custom_id);
-  // Once DISCORD_PLAYER_PUBLIC_KEY is set, slash commands (and the /import
-  // draft's buttons and form) must come from the club bot, and the quiz and
-  // approval buttons/modals from the quiz bot.
-  if (isPlayerInteraction && playerKey && !signedByPlayer) {
-    return new NextResponse("invalid request signature", { status: 401 });
-  }
-  if (!isPlayerInteraction && !signedByQuiz) {
+  // `Flushing Riichi Club` (DISCORD_PUBLIC_KEY) owns every interaction. While
+  // DISCORD_PLAYER_PUBLIC_KEY is still set during cutover, open `/import`
+  // drafts posted by the retired second bot remain clickable until dismissed.
+  if (
+    !isAuthorizedInteractionSigner({
+      signedByMain,
+      signedByLegacyPlayer,
+      isClubCommandInteraction,
+    })
+  ) {
     return new NextResponse("invalid request signature", { status: 401 });
   }
 

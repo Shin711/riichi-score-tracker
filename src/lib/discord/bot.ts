@@ -1,16 +1,17 @@
 /**
- * Minimal Discord bot REST client.
+ * Minimal Discord bot REST client for the `Flushing Riichi Club` bot.
  *
- * The leaderboard posts through an incoming webhook, but the quiz cannot: plain
- * webhooks may not attach message components, and the quiz needs a button. A
- * bot token also lets us post to a channel by id, which is how the quiz channel
- * is configured.
+ * One Discord application (`DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY`) owns
+ * the daily scoring quiz, slash commands (`/player`, `/import`), game-change
+ * approvals, and channel posts for the monthly leaderboard and game log.
  */
 
 const API_BASE = "https://discord.com/api/v10";
 const REQUEST_TIMEOUT_MS = 10_000;
 const RATE_LIMIT_RETRIES = 2;
 const MAX_RETRY_WAIT_MS = 5_000;
+
+export const CLUB_BOT_NAME = "Flushing Riichi Club";
 
 export class DiscordBotError extends Error {
   constructor(
@@ -26,7 +27,11 @@ export function getBotToken(): string | null {
   return process.env.DISCORD_BOT_TOKEN?.trim() || null;
 }
 
-/** Separate bot application for `/player`, so replies don't come from the quiz bot. */
+/**
+ * Legacy second-bot token (`DISCORD_PLAYER_BOT_TOKEN`). Kept only so
+ * `POST /api/discord/commands` can remove leftover slash commands from the
+ * retired player application while consolidating onto `Flushing Riichi Club`.
+ */
 export function getPlayerBotToken(): string | null {
   return process.env.DISCORD_PLAYER_BOT_TOKEN?.trim() || null;
 }
@@ -42,6 +47,16 @@ export function getQuizChannelId(): string | null {
 /** Private channel where edits/removals of recorded games are approved. */
 export function getApprovalChannelId(): string | null {
   return process.env.DISCORD_APPROVAL_CHANNEL_ID?.trim() || null;
+}
+
+/** Channel where the live monthly standings are posted by `Flushing Riichi Club`. */
+export function getLeaderboardChannelId(): string | null {
+  return process.env.DISCORD_LEADERBOARD_CHANNEL_ID?.trim() || null;
+}
+
+/** Channel where each recorded game is logged by `Flushing Riichi Club`. */
+export function getGameLogChannelId(): string | null {
+  return process.env.DISCORD_LOG_CHANNEL_ID?.trim() || null;
 }
 
 export function isQuizConfigured(): boolean {
@@ -241,6 +256,159 @@ export async function editChannelMessage(
   if (!response.ok) {
     throw new DiscordBotError(
       await errorMessage(response, "Discord rejected the quiz edit"),
+      response.status
+    );
+  }
+  return true;
+}
+
+export type BotIdentitySync = {
+  id: string;
+  username: string;
+  usernameUpdated: boolean;
+  nicknameUpdated: boolean;
+};
+
+/**
+ * Ensures the bot user's username and guild nickname match `CLUB_BOT_NAME`.
+ * Profile/nickname edits are best-effort so rate limits or missing
+ * `CHANGE_NICKNAME` permission never block command registration.
+ */
+export async function syncBotIdentity(
+  guildId: string,
+  tokenOverride?: string | null,
+  desiredName: string = CLUB_BOT_NAME
+): Promise<BotIdentitySync> {
+  const me = await botJson<{ id: string; username: string }>(
+    "/users/@me",
+    { method: "GET" },
+    "Discord rejected the bot user lookup",
+    tokenOverride
+  );
+
+  let username = me.username;
+  let usernameUpdated = false;
+  if (me.username !== desiredName) {
+    const patchRes = await botFetch(
+      "/users/@me",
+      { method: "PATCH", body: JSON.stringify({ username: desiredName }) },
+      tokenOverride
+    );
+    if (patchRes.ok) {
+      const updated = (await patchRes.json().catch(() => null)) as { username?: string } | null;
+      username = updated?.username ?? desiredName;
+      usernameUpdated = true;
+    }
+  }
+
+  const nickRes = await botFetch(
+    `/guilds/${guildId}/members/@me`,
+    { method: "PATCH", body: JSON.stringify({ nick: desiredName }) },
+    tokenOverride
+  );
+
+  return {
+    id: me.id,
+    username,
+    usernameUpdated,
+    nicknameUpdated: nickRes.ok,
+  };
+}
+
+const PERM_ZERO = BigInt(0);
+const PERM_ADMINISTRATOR = BigInt(8);
+const PERM_VIEW_CHANNEL = BigInt(1024);
+const PERM_SEND_MESSAGES = BigInt(2048);
+const PERM_EMBED_LINKS = BigInt(16384);
+
+export type BotChannelAccess = {
+  channelId: string;
+  canView: boolean;
+  canPost: boolean;
+};
+
+/** Checks whether the bot can view, send messages, and embed links in `channelId`. */
+export async function checkBotChannelAccess(
+  guildId: string,
+  botUserId: string,
+  channelId: string,
+  tokenOverride?: string | null
+): Promise<BotChannelAccess> {
+  const channelRes = await botFetch(`/channels/${channelId}`, { method: "GET" }, tokenOverride);
+  if (!channelRes.ok) {
+    return { channelId, canView: false, canPost: false };
+  }
+  const channel = (await channelRes.json()) as {
+    permission_overwrites?: Array<{ id: string; type: number; allow: string; deny: string }>;
+  };
+
+  const [guildRes, memberRes] = await Promise.all([
+    botFetch(`/guilds/${guildId}`, { method: "GET" }, tokenOverride),
+    botFetch(`/guilds/${guildId}/members/${botUserId}`, { method: "GET" }, tokenOverride),
+  ]);
+  if (!guildRes.ok || !memberRes.ok) {
+    return { channelId, canView: true, canPost: true };
+  }
+
+  const guild = (await guildRes.json()) as {
+    roles?: Array<{ id: string; permissions: string }>;
+  };
+  const member = (await memberRes.json()) as { roles?: string[] };
+  const memberRoles = new Set(member.roles ?? []);
+
+  let perms = PERM_ZERO;
+  for (const role of guild.roles ?? []) {
+    if (role.id === guildId || memberRoles.has(role.id)) {
+      perms |= BigInt(role.permissions);
+    }
+  }
+  if ((perms & PERM_ADMINISTRATOR) === PERM_ADMINISTRATOR) {
+    return { channelId, canView: true, canPost: true };
+  }
+
+  const overwrites = channel.permission_overwrites ?? [];
+  const everyoneOw = overwrites.find((ow) => ow.id === guildId);
+  if (everyoneOw) {
+    perms = (perms & ~BigInt(everyoneOw.deny)) | BigInt(everyoneOw.allow);
+  }
+
+  let roleAllow = PERM_ZERO;
+  let roleDeny = PERM_ZERO;
+  for (const ow of overwrites) {
+    if (ow.type === 0 && ow.id !== guildId && memberRoles.has(ow.id)) {
+      roleAllow |= BigInt(ow.allow);
+      roleDeny |= BigInt(ow.deny);
+    }
+  }
+  perms = (perms & ~roleDeny) | roleAllow;
+
+  const memberOw = overwrites.find((ow) => ow.type === 1 && ow.id === botUserId);
+  if (memberOw) {
+    perms = (perms & ~BigInt(memberOw.deny)) | BigInt(memberOw.allow);
+  }
+
+  const canView = (perms & PERM_VIEW_CHANNEL) === PERM_VIEW_CHANNEL;
+  const canPost =
+    canView &&
+    (perms & PERM_SEND_MESSAGES) === PERM_SEND_MESSAGES &&
+    (perms & PERM_EMBED_LINKS) === PERM_EMBED_LINKS;
+  return { channelId, canView, canPost };
+}
+
+/** Removes a bot from a guild (used to retire the legacy second bot cleanly). */
+export async function leaveGuild(
+  guildId: string,
+  tokenOverride: string
+): Promise<boolean> {
+  const response = await botFetch(
+    `/users/@me/guilds/${guildId}`,
+    { method: "DELETE" },
+    tokenOverride
+  );
+  if (response.status === 404) return false;
+  if (!response.ok) {
+    throw new DiscordBotError(
+      await errorMessage(response, "Discord rejected leaving the server"),
       response.status
     );
   }

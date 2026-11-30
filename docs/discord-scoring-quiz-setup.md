@@ -19,7 +19,7 @@ Setting this up means creating a Discord application. **You have to do this part
 ### Step 1: Create the application
 
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Click **New Application**, name it something like `Flushing Riichi Quiz`, and accept the terms.
+2. Click **New Application**, name it `Flushing Riichi Club`, and accept the terms.
 3. On the **General Information** page, find **Public Key** and copy it. You will need it in Step 4.
 
 ### Step 2: Create the bot and copy its token

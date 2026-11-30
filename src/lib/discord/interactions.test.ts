@@ -12,6 +12,7 @@ import { afterEach, describe, it } from "node:test";
 
 import {
   interactionUser,
+  isAuthorizedInteractionSigner,
   modalValues,
   verifyInteractionSignature,
   verifyInteractionSignatureWithKey,
@@ -141,12 +142,66 @@ describe("verifyInteractionSignature", () => {
   });
 
   it("verifies against an explicit application key for a second bot", async () => {
-    const quiz = await makeKeyPair();
-    const player = await makeKeyPair();
-    const request = await signedRequest(player.pair.privateKey, timestamp, body);
+    const main = await makeKeyPair();
+    const legacyPlayer = await makeKeyPair();
+    const request = await signedRequest(legacyPlayer.pair.privateKey, timestamp, body);
 
-    assert.equal(await verifyInteractionSignatureWithKey(request, body, quiz.publicKeyHex), false);
-    assert.equal(await verifyInteractionSignatureWithKey(request, body, player.publicKeyHex), true);
+    assert.equal(await verifyInteractionSignatureWithKey(request, body, main.publicKeyHex), false);
+    assert.equal(
+      await verifyInteractionSignatureWithKey(request, body, legacyPlayer.publicKeyHex),
+      true
+    );
+  });
+});
+
+describe("isAuthorizedInteractionSigner", () => {
+  it("accepts the consolidated Flushing Riichi Club key for every interaction", () => {
+    assert.equal(
+      isAuthorizedInteractionSigner({
+        signedByMain: true,
+        signedByLegacyPlayer: false,
+        isClubCommandInteraction: true,
+      }),
+      true
+    );
+    assert.equal(
+      isAuthorizedInteractionSigner({
+        signedByMain: true,
+        signedByLegacyPlayer: false,
+        isClubCommandInteraction: false,
+      }),
+      true
+    );
+  });
+
+  it("accepts the legacy player key only for slash commands and open /import drafts", () => {
+    assert.equal(
+      isAuthorizedInteractionSigner({
+        signedByMain: false,
+        signedByLegacyPlayer: true,
+        isClubCommandInteraction: true,
+      }),
+      true
+    );
+    assert.equal(
+      isAuthorizedInteractionSigner({
+        signedByMain: false,
+        signedByLegacyPlayer: true,
+        isClubCommandInteraction: false,
+      }),
+      false
+    );
+  });
+
+  it("rejects unsigned interactions", () => {
+    assert.equal(
+      isAuthorizedInteractionSigner({
+        signedByMain: false,
+        signedByLegacyPlayer: false,
+        isClubCommandInteraction: true,
+      }),
+      false
+    );
   });
 });
 

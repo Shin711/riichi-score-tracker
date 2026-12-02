@@ -110,6 +110,23 @@ const LIQI_DESCRIPTOR = {
             has_account: { type: "bool", id: 2 },
           },
         },
+        ReqOauth2Signup: {
+          fields: {
+            type: { type: "uint32", id: 1 },
+            access_token: { type: "string", id: 2 },
+            email: { type: "string", id: 3 },
+            advertise_str: { type: "string", id: 4 },
+            device: { type: "ClientDeviceInfo", id: 5 },
+            client_version: { type: "ClientVersionInfo", id: 6 },
+            client_version_string: { type: "string", id: 7 },
+            tag: { type: "string", id: 8 },
+          },
+        },
+        ResOauth2Signup: {
+          fields: {
+            error: { type: "Error", id: 1 },
+          },
+        },
         ReqOauth2Login: {
           fields: {
             type: { type: "uint32", id: 1 },

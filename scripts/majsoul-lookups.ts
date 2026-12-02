@@ -12,14 +12,18 @@ import { readMajsoulLookups, type MajsoulLookupLogEntry } from "../src/lib/majso
 
 function formatLookup(entry: MajsoulLookupLogEntry): string {
   const when = entry.at.replace("T", " ").replace(/\.\d+Z$/, "Z");
-  const outcome = entry.ok
+  const baseOutcome = entry.ok
     ? "ok"
     : `FAILED${entry.code !== null ? ` ${entry.code}` : ""} at ${entry.failedAt ?? "?"}`;
+  const acct = entry.accountSlot
+    ? ` (acct ${entry.accountSlot}${entry.accountPoolSize ? `/${entry.accountPoolSize}` : ""})`
+    : "";
+  const outcome = `${baseOutcome}${acct}`;
   const calls = Object.entries(entry.calls)
     .map(([method, count]) => (count > 1 ? `${method}×${count}` : method))
     .join(", ");
   const lines = [
-    `${when}  ${entry.purpose.padEnd(7)}  ${outcome.padEnd(32)}  ${String(entry.durationMs).padStart(6)}ms  ${entry.recordUuid}`,
+    `${when}  ${entry.purpose.padEnd(8)}  ${outcome.padEnd(38)}  ${String(entry.durationMs).padStart(6)}ms  ${entry.recordUuid}`,
     `    calls: ${calls || "(none)"}`,
   ];
   // Lookups recorded before version tracking have none of these fields.

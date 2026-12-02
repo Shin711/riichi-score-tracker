@@ -11,6 +11,7 @@ import type { ImportedGameRow } from "@/lib/imports/types";
 import { storedHandResults } from "@/lib/leaderboard/handResults";
 import {
   fetchMajsoulGame,
+  getMajsoulAccountPool,
   isMajsoulLookupConfigured,
   MajsoulError,
   MajsoulNotConfiguredError,
@@ -20,7 +21,12 @@ import {
   summarizeMajsoulRecord,
   type MajsoulGameSummary,
 } from "@/lib/majsoul/record";
-import { recordMajsoulLookup } from "@/lib/majsoul/lookupLog";
+import {
+  readMajsoulAccountCooldowns,
+  recordMajsoulLookups,
+  writeMajsoulAccountCooldowns,
+  type MajsoulLookupLogEntry,
+} from "@/lib/majsoul/lookupLog";
 import {
   createMajsoulPreviewToken,
   verifyMajsoulPreviewToken,
@@ -132,9 +138,16 @@ export async function POST(req: Request) {
   const fromPreview =
     body.preview === true ? null : verifyMajsoulPreviewToken(body.previewToken, parsed.recordUuid);
 
+  let cooldowns: Record<string, string> | undefined;
   if (!fromPreview) {
-    const blocked = await guardMajsoulLookup(supabase, req);
+    const [blocked, loadedCooldowns] = await Promise.all([
+      guardMajsoulLookup(supabase, req),
+      getMajsoulAccountPool().length > 1
+        ? readMajsoulAccountCooldowns(supabase)
+        : Promise.resolve(undefined),
+    ]);
     if (blocked) return blocked;
+    cooldowns = loadedCooldowns;
   }
 
   try {
@@ -144,13 +157,35 @@ export async function POST(req: Request) {
       ({ summary, stats } = fromPreview);
     } else {
       const purpose = body.preview === true ? "preview" : "import";
-      const { record, detail } = await fetchMajsoulGame(parsed.recordUuid, (report) => {
-        after(() =>
-          recordMajsoulLookup(supabase, { ...report, recordUuid: parsed.recordUuid, purpose })
-        );
-      });
-      summary = summarizeMajsoulRecord(record);
-      stats = detail ? computeMajsoulGameStats(detail) : null;
+      const lookupEntries: MajsoulLookupLogEntry[] = [];
+      let updatedCooldowns: Record<string, string> | null = null;
+      try {
+        const { record, detail } = await fetchMajsoulGame(parsed.recordUuid, {
+          cooldowns,
+          onCooldownChange: (next) => {
+            updatedCooldowns = next;
+          },
+          onReport: (report) => {
+            lookupEntries.push({ ...report, recordUuid: parsed.recordUuid, purpose });
+          },
+        });
+        summary = summarizeMajsoulRecord(record);
+        stats = detail ? computeMajsoulGameStats(detail) : null;
+      } finally {
+        const cooldownSnapshot = updatedCooldowns;
+        if (lookupEntries.length > 0 || cooldownSnapshot !== null) {
+          after(async () => {
+            await Promise.all([
+              lookupEntries.length > 0
+                ? recordMajsoulLookups(supabase, lookupEntries)
+                : Promise.resolve(),
+              cooldownSnapshot !== null
+                ? writeMajsoulAccountCooldowns(supabase, cooldownSnapshot)
+                : Promise.resolve(),
+            ]);
+          });
+        }
+      }
     }
 
     if (body.preview === true) {

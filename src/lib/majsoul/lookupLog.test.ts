@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 
 import {
   appendMajsoulLookup,
+  appendMajsoulLookups,
   MJS_LOOKUP_LOG_LIMIT,
+  pruneMajsoulAccountCooldowns,
   type MajsoulLookupLogEntry,
 } from "@/lib/majsoul/lookupLog";
 
@@ -45,5 +47,28 @@ describe("majsoul lookup log", () => {
     for (const junk of [undefined, null, {}, "x"]) {
       assert.deepEqual(appendMajsoulLookup(junk, entry(1)), [entry(1)]);
     }
+  });
+
+  it("prepends chronological failover attempts so newest attempt lands first", () => {
+    const list = appendMajsoulLookups([entry(1)], [entry(2), entry(3)]);
+    assert.deepEqual(
+      list.map((e) => e.recordUuid),
+      ["game-3", "game-2", "game-1"]
+    );
+  });
+
+  it("prunes expired and malformed account cooldown entries", () => {
+    const nowMs = Date.UTC(2026, 11, 2, 2, 0, 0);
+    const activeIso = new Date(nowMs + 60_000).toISOString();
+    const expiredIso = new Date(nowMs - 1_000).toISOString();
+
+    assert.deepEqual(
+      pruneMajsoulAccountCooldowns(
+        { active: activeIso, expired: expiredIso, invalid: "not-a-date", badType: 123 },
+        nowMs
+      ),
+      { active: activeIso }
+    );
+    assert.deepEqual(pruneMajsoulAccountCooldowns(null, nowMs), {});
   });
 });

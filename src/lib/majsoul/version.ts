@@ -3,7 +3,7 @@ const FETCH_TIMEOUT_MS = 8_000;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
 /** Last known-good Unity productVersion / resource version if live fetch fails. */
-const FALLBACK_PRODUCT_VERSION = "4.0.10";
+const FALLBACK_PRODUCT_VERSION = "4.0.13";
 const FALLBACK_RESOURCE_VERSION = "0.11.252.w";
 
 const BROWSER_UA =

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import WebSocket from "ws";
 
@@ -14,6 +14,15 @@ const EN_GATEWAY = "wss://engs.mahjongsoul.com:443/gateway";
 const CONNECT_TIMEOUT_MS = 10_000;
 const CALL_TIMEOUT_MS = 15_000;
 
+/** How long an account that hits Mahjong Soul's log-lookup quota (540) or session conflict rests when backups exist. */
+export const ACCOUNT_QUOTA_COOLDOWN_MS = 60 * 60 * 1000;
+/** How long an account with rejected/expired credentials rests when backups exist. */
+export const ACCOUNT_CREDENTIAL_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+/** Error codes tied to the specific Mahjong Soul account rather than the requested game or client version. */
+const ACCOUNT_QUOTA_CODES = new Set([540, 1004, 1005]);
+const ACCOUNT_CREDENTIAL_CODES = new Set([109, 110, 503, 1002, 1006]);
+
 /** Codes worth translating; anything else surfaces its numeric code. */
 const ERROR_MESSAGES: Record<number, string> = {
   // The usual failure once the stored token rotates.
@@ -25,10 +34,10 @@ const ERROR_MESSAGES: Record<number, string> = {
   1004: "The Mahjong Soul import account is not logged in.",
   1005: "The Mahjong Soul import account is already logged in elsewhere.",
   1006: "The Mahjong Soul import account does not exist.",
-  // Not in the client's own error table. First seen 2026-11-06 on every
-  // fetchGameRecord (old and new logs alike) while login and other lobby calls
-  // still worked, at normal import volume. Cause unconfirmed: an account-level
-  // restriction on game-log fetches, server-side.
+  // Server-side "log retrieval limit exceeded" quota on the downloading account
+  // (added in Mahjong Soul's 2026-11-06 update). Login and lobby calls still
+  // succeed, while fetchGameRecord is refused until the account's quota resets;
+  // backup accounts (MAJSOUL_UID_2 / MAJSOUL_TOKEN_2, ...) fail over around it.
   540: "Mahjong Soul is temporarily refusing game-log lookups for the import account. Try again later, or enter the game manually.",
   1203: "No Mahjong Soul game found with that ID.",
 };
@@ -50,6 +59,19 @@ export class MajsoulNotConfiguredError extends Error {
   }
 }
 
+export function isFailoverAccountError(err: unknown): err is MajsoulError {
+  return (
+    err instanceof MajsoulError &&
+    (ACCOUNT_QUOTA_CODES.has(err.code) || ACCOUNT_CREDENTIAL_CODES.has(err.code))
+  );
+}
+
+function cooldownDurationMs(err: MajsoulError): number {
+  return ACCOUNT_CREDENTIAL_CODES.has(err.code)
+    ? ACCOUNT_CREDENTIAL_COOLDOWN_MS
+    : ACCOUNT_QUOTA_COOLDOWN_MS;
+}
+
 type PendingCall = {
   resolve: (data: Uint8Array) => void;
   reject: (err: Error) => void;
@@ -62,25 +84,74 @@ export type MajsoulGameFetch = {
   detail: Uint8Array | null;
 };
 
-type MajsoulCredentials = {
+export type MajsoulCredentials = {
+  /** "1" for MAJSOUL_UID/MAJSOUL_TOKEN (or _1), "2" for _2, etc. Safe to log. */
+  slot: string;
+  /** Non-secret fingerprint of uid+token so replacing either immediately clears any prior cooldown. */
+  id: string;
   uid: string;
   token: string;
   clientVersion?: string;
 };
 
-export function getMajsoulCredentials(): MajsoulCredentials | null {
-  const uid = process.env.MAJSOUL_UID?.trim();
-  const token = process.env.MAJSOUL_TOKEN?.trim();
-  if (!uid || !token) return null;
-  return {
-    uid,
-    token,
-    clientVersion: process.env.MAJSOUL_CLIENT_VERSION?.trim() || undefined,
-  };
+function credentialFingerprint(uid: string, token: string): string {
+  return createHash("sha256").update(`${uid}:${token}`).digest("hex").slice(0, 12);
 }
 
-export function isMajsoulLookupConfigured(): boolean {
-  return getMajsoulCredentials() !== null;
+/**
+ * Reads all configured Mahjong Soul import accounts in slot order:
+ * `MAJSOUL_UID` + `MAJSOUL_TOKEN` first (slot "1"), followed by numbered
+ * `MAJSOUL_UID_<N>` + `MAJSOUL_TOKEN_<N>` pairs sorted numerically.
+ */
+export function getMajsoulAccountPool(
+  env: Record<string, string | undefined> = process.env
+): MajsoulCredentials[] {
+  const clientVersion = env.MAJSOUL_CLIENT_VERSION?.trim() || undefined;
+  const seenUids = new Set<string>();
+  const pool: MajsoulCredentials[] = [];
+
+  const addSlot = (slot: string, rawUid: string | undefined, rawToken: string | undefined) => {
+    const uid = rawUid?.trim();
+    const token = rawToken?.trim();
+    if (!uid || !token || seenUids.has(uid)) return;
+    seenUids.add(uid);
+    pool.push({
+      slot,
+      id: credentialFingerprint(uid, token),
+      uid,
+      token,
+      clientVersion,
+    });
+  };
+
+  addSlot("1", env.MAJSOUL_UID, env.MAJSOUL_TOKEN);
+
+  const numberedSlots = Object.keys(env)
+    .map((key) => {
+      const match = key.match(/^MAJSOUL_UID_(\d+)$/);
+      return match ? Number.parseInt(match[1], 10) : null;
+    })
+    .filter((n): n is number => n !== null && Number.isInteger(n) && n >= 1)
+    .sort((a, b) => a - b);
+
+  for (const n of numberedSlots) {
+    const slot = String(n);
+    addSlot(slot, env[`MAJSOUL_UID_${slot}`], env[`MAJSOUL_TOKEN_${slot}`]);
+  }
+
+  return pool;
+}
+
+export function getMajsoulCredentials(
+  env: Record<string, string | undefined> = process.env
+): MajsoulCredentials | null {
+  return getMajsoulAccountPool(env)[0] ?? null;
+}
+
+export function isMajsoulLookupConfigured(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return getMajsoulAccountPool(env).length > 0;
 }
 
 /**
@@ -94,6 +165,14 @@ export function isMajsoulLookupConfigured(): boolean {
 /** Client version that last passed oauth2Auth on this (warm) instance. */
 let lastGoodVersion: MajsoulVersionCandidate | null = null;
 
+/** Per-account cooldown expiry (epoch ms) remembered on this warm instance. */
+const memoryCooldownUntil = new Map<string, number>();
+
+/** Clears in-memory account cooldowns (for tests). */
+export function resetMajsoulMemoryCooldowns(): void {
+  memoryCooldownUntil.clear();
+}
+
 function isLastGoodVersion(candidate: MajsoulVersionCandidate): boolean {
   return (
     lastGoodVersion !== null &&
@@ -102,7 +181,18 @@ function isLastGoodVersion(candidate: MajsoulVersionCandidate): boolean {
   );
 }
 
-class MajsoulSession {
+export interface MajsoulTransportSession {
+  readonly callCounts: Record<string, number>;
+  step: string;
+  acceptedVersion: MajsoulVersionCandidate | null;
+  readonly rejectedVersions: string[];
+  connect(): Promise<void>;
+  login(): Promise<void>;
+  fetchGameRecord(gameUuid: string): Promise<MajsoulGameFetch>;
+  close(): void;
+}
+
+class MajsoulSession implements MajsoulTransportSession {
   private ws: WebSocket | null = null;
   private index = 0;
   /** Requests sent this session, by method — logged so API load is visible. */
@@ -115,9 +205,9 @@ class MajsoulSession {
   readonly rejectedVersions: string[] = [];
   private readonly pending = new Map<number, PendingCall>();
   private clientVersion: MajsoulVersionCandidate = {
-    string: "WebGL_2022-4.0.10",
+    string: "WebGL_2022-4.0.13",
     resource: "0.11.252.w",
-    package: "4.0.10",
+    package: "4.0.13",
   };
 
   constructor(private readonly credentials: MajsoulCredentials) {}
@@ -333,24 +423,34 @@ class MajsoulSession {
       "ResOauth2Check",
       { type: 22, access_token: auth.access_token }
     );
+    const device = {
+      platform: "pc",
+      hardware: "pc",
+      os: "windows",
+      is_browser: true,
+      software: "Firefox",
+      sale_platform: "web",
+    };
+
     if (!check.has_account) {
-      throw new Error(
-        "Mahjong Soul rejected the import account — MAJSOUL_UID/MAJSOUL_TOKEN may have expired."
-      );
+      await this.call("Lobby", "oauth2Signup", "ReqOauth2Signup", "ResOauth2Signup", {
+        type: 22,
+        access_token: auth.access_token,
+        device,
+        client_version: {
+          resource: this.clientVersion.resource,
+          package: this.clientVersion.package,
+        },
+        client_version_string: this.clientVersion.string,
+        tag: "en",
+      });
     }
 
     await this.call("Lobby", "oauth2Login", "ReqOauth2Login", "ResLogin", {
       type: 22,
       access_token: auth.access_token,
       reconnect: false,
-      device: {
-        platform: "pc",
-        hardware: "pc",
-        os: "windows",
-        is_browser: true,
-        software: "Firefox",
-        sale_platform: "web",
-      },
+      device,
       random_key: randomUUID(),
       client_version: {
         resource: this.clientVersion.resource,
@@ -407,52 +507,245 @@ async function readReplayDetail(
   }
 }
 
+export type MajsoulSessionOptions = {
+  onReport?: (report: MajsoulSessionReport) => void;
+  /** Shared per-account cooldowns `{ [accountId]: isoExpiry }`, e.g. from `maintenance_state`. */
+  cooldowns?: Record<string, string>;
+  /** Invoked whenever an account enters or exits cooldown so callers can persist the map. */
+  onCooldownChange?: (cooldowns: Record<string, string>) => void;
+  /** Overrides `process.env` when resolving accounts (for tests). */
+  env?: Record<string, string | undefined>;
+  /** Overrides transport creation (for tests). */
+  createSession?: (credentials: MajsoulCredentials) => MajsoulTransportSession;
+  /** Overrides clock (for tests). */
+  now?: () => number;
+};
+
+function normalizeSessionOptions(
+  optionsOrOnReport?: ((report: MajsoulSessionReport) => void) | MajsoulSessionOptions
+): MajsoulSessionOptions {
+  if (typeof optionsOrOnReport === "function") {
+    return { onReport: optionsOrOnReport };
+  }
+  return optionsOrOnReport ?? {};
+}
+
+function mergeActiveCooldowns(
+  external: Record<string, string> | undefined,
+  nowMs: number
+): Map<string, number> {
+  const active = new Map<string, number>();
+
+  for (const [id, until] of memoryCooldownUntil) {
+    if (until > nowMs) active.set(id, until);
+    else memoryCooldownUntil.delete(id);
+  }
+
+  if (external) {
+    for (const [id, iso] of Object.entries(external)) {
+      const parsed = Date.parse(iso);
+      if (!Number.isNaN(parsed) && parsed > nowMs) {
+        const current = active.get(id) ?? 0;
+        if (parsed > current) {
+          active.set(id, parsed);
+          memoryCooldownUntil.set(id, parsed);
+        }
+      }
+    }
+  }
+
+  return active;
+}
+
+function serializeCooldowns(active: Map<string, number>, nowMs: number): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [id, until] of active) {
+    if (until > nowMs) out[id] = new Date(until).toISOString();
+  }
+  return out;
+}
+
+/**
+ * Picks which accounts this session may try, in order:
+ * - If any accounts are not on cooldown, try those healthy accounts in slot
+ *   order (skipping accounts already known to be exhausted).
+ * - If every configured account is on cooldown, probe only the single account
+ *   whose cooldown expires soonest so recovery is automatic without multiplying
+ *   latency across N exhausted accounts on one request.
+ */
+export function selectMajsoulAccountCandidates(
+  pool: MajsoulCredentials[],
+  activeCooldowns: ReadonlyMap<string, number>,
+  nowMs: number
+): MajsoulCredentials[] {
+  const healthy: MajsoulCredentials[] = [];
+  const cooled: Array<{ account: MajsoulCredentials; until: number }> = [];
+
+  for (const account of pool) {
+    const until = activeCooldowns.get(account.id) ?? 0;
+    if (until > nowMs) {
+      cooled.push({ account, until });
+    } else {
+      healthy.push(account);
+    }
+  }
+
+  if (healthy.length > 0) return healthy;
+  if (cooled.length === 0) return [];
+
+  cooled.sort((a, b) => a.until - b.until);
+  return [cooled[0].account];
+}
+
 /**
  * Log in, run `fn` with a game-record fetcher, and disconnect.
  *
- * Serverless invocations are ephemeral, so every lookup pays a fresh login
- * (~3-6s). Batch jobs should fetch all their games inside one call.
+ * When multiple accounts are configured (`MAJSOUL_UID_2` / `MAJSOUL_TOKEN_2`,
+ * etc.) and the active account fails with an account-level error such as `540`
+ * (log-lookup quota), that account is placed on cooldown and the session
+ * transparently fails over to the next healthy account in the pool.
  */
 export async function withMajsoulSession<T>(
   fn: (fetchGame: (gameUuid: string) => Promise<MajsoulGameFetch>) => Promise<T>,
-  onReport?: (report: MajsoulSessionReport) => void
+  optionsOrOnReport?: ((report: MajsoulSessionReport) => void) | MajsoulSessionOptions
 ): Promise<T> {
-  const credentials = getMajsoulCredentials();
-  if (!credentials) throw new MajsoulNotConfiguredError();
+  const options = normalizeSessionOptions(optionsOrOnReport);
+  const now = options.now ?? Date.now;
+  const pool = getMajsoulAccountPool(options.env);
+  if (pool.length === 0) throw new MajsoulNotConfiguredError();
 
-  const session = new MajsoulSession(credentials);
-  const startedAt = Date.now();
-  let failure: unknown = null;
-  try {
-    await session.connect();
-    await session.login();
-    return await fn((gameUuid) => session.fetchGameRecord(gameUuid));
-  } catch (err) {
-    failure = err;
-    throw err;
-  } finally {
-    session.close();
+  const createSession =
+    options.createSession ?? ((credentials: MajsoulCredentials) => new MajsoulSession(credentials));
+
+  const activeCooldowns = mergeActiveCooldowns(options.cooldowns, now());
+  const candidates = selectMajsoulAccountCandidates(pool, activeCooldowns, now());
+  let candidateIndex = 0;
+
+  type OpenAttempt = {
+    account: MajsoulCredentials;
+    session: MajsoulTransportSession;
+    startedAt: number;
+    failure: unknown;
+  };
+  const state: { currentAttempt: OpenAttempt | null } = { currentAttempt: null };
+
+  const markAccountCooldown = (account: MajsoulCredentials, err: MajsoulError) => {
+    const nowMs = now();
+    const until = nowMs + cooldownDurationMs(err);
+    activeCooldowns.set(account.id, until);
+    memoryCooldownUntil.set(account.id, until);
+    try {
+      options.onCooldownChange?.(serializeCooldowns(activeCooldowns, nowMs));
+    } catch (cbErr) {
+      console.error("[majsoul] cooldown change handler failed:", cbErr);
+    }
+  };
+
+  const clearAccountCooldown = (account: MajsoulCredentials) => {
+    if (!activeCooldowns.has(account.id) && !memoryCooldownUntil.has(account.id)) return;
+    activeCooldowns.delete(account.id);
+    memoryCooldownUntil.delete(account.id);
+    try {
+      options.onCooldownChange?.(serializeCooldowns(activeCooldowns, now()));
+    } catch (cbErr) {
+      console.error("[majsoul] cooldown change handler failed:", cbErr);
+    }
+  };
+
+  const closeAndReport = (attempt: OpenAttempt) => {
+    if (state.currentAttempt === attempt) state.currentAttempt = null;
+    attempt.session.close();
+    const { account, session, startedAt, failure } = attempt;
     const report: MajsoulSessionReport = {
       at: new Date(startedAt).toISOString(),
       ok: failure === null,
       code: failure instanceof MajsoulError ? failure.code : null,
       error: failure === null ? null : failure instanceof Error ? failure.message : String(failure),
       failedAt: failure === null ? null : session.step,
-      durationMs: Date.now() - startedAt,
-      calls: session.callCounts,
+      durationMs: Math.max(0, now() - startedAt),
+      calls: { ...session.callCounts },
       clientVersion: session.acceptedVersion,
-      rejectedVersions: session.rejectedVersions,
-      versionOverride: credentials.clientVersion ?? null,
+      rejectedVersions: [...session.rejectedVersions],
+      versionOverride: account.clientVersion ?? null,
+      accountSlot: account.slot,
+      accountPoolSize: pool.length,
     };
     const outcome = report.ok ? "ok" : `error ${report.code ?? ""} at ${report.failedAt}`;
     console.info(
-      `[majsoul] session ${outcome} in ${report.durationMs}ms, version: ${report.clientVersion?.string ?? "none"}` +
+      `[majsoul] session ${outcome} in ${report.durationMs}ms (account ${report.accountSlot}/${report.accountPoolSize}),` +
+        ` version: ${report.clientVersion?.string ?? "none"}` +
         ` (rejected: ${report.rejectedVersions.join(", ") || "none"}), calls: ${JSON.stringify(report.calls)}`
     );
     try {
-      onReport?.(report);
+      options.onReport?.(report);
     } catch (err) {
       console.error("[majsoul] session report handler failed:", err);
+    }
+  };
+
+  const ensureConnected = async (): Promise<OpenAttempt> => {
+    if (state.currentAttempt) return state.currentAttempt;
+
+    while (candidateIndex < candidates.length) {
+      const account = candidates[candidateIndex];
+      const attempt: OpenAttempt = {
+        account,
+        session: createSession(account),
+        startedAt: now(),
+        failure: null,
+      };
+      state.currentAttempt = attempt;
+
+      try {
+        await attempt.session.connect();
+        await attempt.session.login();
+        return attempt;
+      } catch (err) {
+        attempt.failure = err;
+        closeAndReport(attempt);
+        if (isFailoverAccountError(err)) {
+          markAccountCooldown(account, err);
+          candidateIndex += 1;
+          if (candidateIndex < candidates.length) continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new MajsoulNotConfiguredError();
+  };
+
+  try {
+    await ensureConnected();
+    return await fn(async (gameUuid: string) => {
+      while (true) {
+        const attempt = await ensureConnected();
+        try {
+          const result = await attempt.session.fetchGameRecord(gameUuid);
+          clearAccountCooldown(attempt.account);
+          return result;
+        } catch (err) {
+          if (isFailoverAccountError(err)) {
+            attempt.failure = err;
+            closeAndReport(attempt);
+            markAccountCooldown(attempt.account, err);
+            candidateIndex += 1;
+            if (candidateIndex < candidates.length) continue;
+            throw err;
+          }
+          attempt.failure = err;
+          throw err;
+        }
+      }
+    });
+  } catch (err) {
+    if (state.currentAttempt && state.currentAttempt.failure === null) {
+      state.currentAttempt.failure = err;
+    }
+    throw err;
+  } finally {
+    if (state.currentAttempt) {
+      closeAndReport(state.currentAttempt);
     }
   }
 }
@@ -476,12 +769,16 @@ export type MajsoulSessionReport = {
   rejectedVersions: string[];
   /** MAJSOUL_CLIENT_VERSION, when set: it's tried before the live versions. */
   versionOverride: string | null;
+  /** Which configured account slot ran this session ("1", "2", ...). */
+  accountSlot?: string;
+  /** Total configured accounts in the pool when this session ran. */
+  accountPoolSize?: number;
 };
 
 /** Log in, fetch one game's summary record plus its replay detail, and disconnect. */
 export async function fetchMajsoulGame(
   gameUuid: string,
-  onReport?: (report: MajsoulSessionReport) => void
+  optionsOrOnReport?: ((report: MajsoulSessionReport) => void) | MajsoulSessionOptions
 ): Promise<MajsoulGameFetch> {
-  return withMajsoulSession((fetchGame) => fetchGame(gameUuid), onReport);
+  return withMajsoulSession((fetchGame) => fetchGame(gameUuid), optionsOrOnReport);
 }

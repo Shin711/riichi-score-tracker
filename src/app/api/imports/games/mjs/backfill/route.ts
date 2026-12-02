@@ -4,11 +4,16 @@ import type { ImportedGameRow } from "@/lib/imports/types";
 import { handResultsFromWinningHands, type StoredHandResult } from "@/lib/leaderboard/handResults";
 import { getMonthPartsInTimezone, getMonthPeriodBounds } from "@/lib/leaderboard/timezone";
 import {
+  getMajsoulAccountPool,
   isMajsoulLookupConfigured,
   MajsoulError,
   withMajsoulSession,
   type MajsoulGameFetch,
 } from "@/lib/majsoul/client";
+import {
+  readMajsoulAccountCooldowns,
+  writeMajsoulAccountCooldowns,
+} from "@/lib/majsoul/lookupLog";
 import { summarizeMajsoulRecord } from "@/lib/majsoul/record";
 import { alignMajsoulStatsToScores, computeMajsoulGameStats } from "@/lib/majsoul/stats";
 import { checkMajsoulAccountRateLimit } from "@/lib/rateLimit";
@@ -101,40 +106,54 @@ export async function POST(req: Request) {
   let lastId: string | null = null;
   let stoppedError: string | null = null;
 
+  const cooldowns =
+    getMajsoulAccountPool().length > 1
+      ? await readMajsoulAccountCooldowns(supabase)
+      : undefined;
+  let updatedCooldowns: Record<string, string> | null = null;
+
   try {
-    await withMajsoulSession(async (fetchGame) => {
-      let failuresInARow = 0;
-      for (let i = 0; i < rows.length; i += 1) {
-        const rate = await checkMajsoulAccountRateLimit(supabase);
-        if (!rate.allowed) {
-          stoppedError = `Account rate limit reached; retry in ${rate.retryAfterSeconds ?? 60}s.`;
-          return;
-        }
-        const row = rows[i];
-        lastId = row.id;
-        try {
-          const hands = handsForRow(row, await fetchGame(row.mjs_record_uuid!));
-          failuresInARow = 0;
-          if (!hands) {
-            skipped += 1;
-          } else {
-            const { error: updateError } = await supabase
-              .from("imported_games")
-              .update({ hand_results_json: hands })
-              .eq("id", row.id);
-            if (updateError) throw new Error(updateError.message);
-            saved += 1;
+    await withMajsoulSession(
+      async (fetchGame) => {
+        let failuresInARow = 0;
+        for (let i = 0; i < rows.length; i += 1) {
+          const rate = await checkMajsoulAccountRateLimit(supabase);
+          if (!rate.allowed) {
+            stoppedError = `Account rate limit reached; retry in ${rate.retryAfterSeconds ?? 60}s.`;
+            return;
           }
-        } catch (err) {
-          failed += 1;
-          failuresInARow += 1;
-          stoppedError = err instanceof Error ? err.message : String(err);
-          if (err instanceof MajsoulError && err.code === 540) return;
-          if (failuresInARow >= MAX_FAILURES_IN_A_ROW) return;
+          const row = rows[i];
+          lastId = row.id;
+          try {
+            const hands = handsForRow(row, await fetchGame(row.mjs_record_uuid!));
+            failuresInARow = 0;
+            if (!hands) {
+              skipped += 1;
+            } else {
+              const { error: updateError } = await supabase
+                .from("imported_games")
+                .update({ hand_results_json: hands })
+                .eq("id", row.id);
+              if (updateError) throw new Error(updateError.message);
+              saved += 1;
+            }
+          } catch (err) {
+            failed += 1;
+            failuresInARow += 1;
+            stoppedError = err instanceof Error ? err.message : String(err);
+            if (err instanceof MajsoulError && err.code === 540) return;
+            if (failuresInARow >= MAX_FAILURES_IN_A_ROW) return;
+          }
+          if (i + 1 < rows.length) await sleep(FETCH_INTERVAL_MS);
         }
-        if (i + 1 < rows.length) await sleep(FETCH_INTERVAL_MS);
+      },
+      {
+        cooldowns,
+        onCooldownChange: (next) => {
+          updatedCooldowns = next;
+        },
       }
-    });
+    );
   } catch (err) {
     return NextResponse.json(
       {
@@ -147,6 +166,10 @@ export async function POST(req: Request) {
       },
       { status: 502 }
     );
+  } finally {
+    if (updatedCooldowns !== null) {
+      await writeMajsoulAccountCooldowns(supabase, updatedCooldowns);
+    }
   }
 
   const totalBefore = count ?? rows.length;

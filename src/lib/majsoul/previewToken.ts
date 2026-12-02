@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
+import { getMajsoulCredentials } from "@/lib/majsoul/client";
 import type { MajsoulGameSummary, MajsoulSeat } from "@/lib/majsoul/record";
 import type { MajsoulGameStats } from "@/lib/majsoul/stats";
 
@@ -35,7 +36,7 @@ export type VerifiedPreview = {
 function signingKey(): Buffer | null {
   const secret =
     process.env.MJS_PREVIEW_SECRET?.trim() ||
-    process.env.MAJSOUL_TOKEN?.trim() ||
+    getMajsoulCredentials()?.token ||
     process.env.CRON_SECRET?.trim();
   if (!secret) return null;
   return createHash("sha256").update(`mjs-preview-token:${secret}`).digest();

@@ -2,8 +2,10 @@
  * Minimal Discord bot REST client for the `Flushing Riichi Club` bot.
  *
  * One Discord application (`DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY`) owns
- * the daily scoring quiz, slash commands (`/player`, `/import`), game-change
- * approvals, and channel posts for the monthly leaderboard and game log.
+ * the daily scoring quiz, slash commands (`/player`, `/import`, `/shuffle`,
+ * `/signup-channel`), game-change approvals, and channel posts for the monthly
+ * leaderboard and game log. Event Interested taps are watched by the gateway
+ * process in `discord-gateway/`, using this same bot token.
  */
 
 const API_BASE = "https://discord.com/api/v10";
@@ -107,7 +109,7 @@ export type DiscordMessagePayload = {
   content?: string;
   embeds?: unknown[];
   components?: unknown[];
-  allowed_mentions?: { parse: string[] };
+  allowed_mentions?: { parse?: string[]; roles?: string[]; users?: string[] };
 };
 
 export type PostedMessage = { id: string; channelId: string };
@@ -218,6 +220,55 @@ export async function getGuildEmojis(guildId: string): Promise<GuildEmoji[]> {
   return data.flatMap((entry) =>
     entry.id && entry.name ? [{ id: entry.id, name: entry.name }] : []
   );
+}
+
+export async function getChannelMessage(
+  channelId: string,
+  messageId: string
+): Promise<{ id: string; content: string } | null> {
+  const response = await botFetch(`/channels/${channelId}/messages/${messageId}`, { method: "GET" });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new DiscordBotError(
+      await errorMessage(response, "Discord rejected the message read"),
+      response.status
+    );
+  }
+  const data = (await response.json()) as { id?: string; content?: string };
+  if (!data.id) return null;
+  return { id: data.id, content: data.content ?? "" };
+}
+
+/** People who added `emoji`, skipping bots. A missing reaction is an empty list. */
+export async function getReactionUserIds(
+  channelId: string,
+  messageId: string,
+  emoji: string
+): Promise<string[]> {
+  const response = await botFetch(
+    `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}?limit=100`,
+    { method: "GET" }
+  );
+  if (response.status === 404) return [];
+  if (!response.ok) {
+    throw new DiscordBotError(
+      await errorMessage(response, "Discord rejected the reaction list"),
+      response.status
+    );
+  }
+  const data = (await response.json()) as Array<{ id?: string; bot?: boolean }>;
+  return data.flatMap((user) => (user.id && !user.bot ? [user.id] : []));
+}
+
+/** Server nickname, otherwise the Discord display name. */
+export async function getGuildMemberName(guildId: string, userId: string): Promise<string> {
+  const response = await botFetch(`/guilds/${guildId}/members/${userId}`, { method: "GET" });
+  if (!response.ok) return `<@${userId}>`;
+  const data = (await response.json()) as {
+    nick?: string | null;
+    user?: { username?: string; global_name?: string | null };
+  };
+  return data.nick || data.user?.global_name || data.user?.username || `<@${userId}>`;
 }
 
 /** Removes a message we posted. */

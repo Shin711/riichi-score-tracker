@@ -1,6 +1,6 @@
 # Discord `/player` and `/import` commands
 
-The **`Flushing Riichi Club`** bot (`DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY`) registers two guild slash commands alongside the daily quiz, game approvals, leaderboard, and game log:
+The **`Flushing Riichi Club`** bot (`DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY`) registers its guild slash commands alongside the daily quiz, game approvals, leaderboard, and game log. `/player` and `/import` are below. The same registration also publishes `/shuffle` (deal online tables) and `/signup-channel` (where event rosters are posted). Event Interested taps are watched by `discord-gateway/` using this same bot token.
 
 - **`/player`** — shows one roster player's stats for the current leaderboard month (US Eastern):
   - **Rank & rating** — exact leaderboard standing, net points, and per-game average
@@ -37,7 +37,7 @@ Everything in `/player` comes from final game scores and placements, so in-perso
 
 ### Step 2: Register the slash commands
 
-After deploying, register `/player` and `/import` on `Flushing Riichi Club` (if `DISCORD_PLAYER_BOT_TOKEN` is still set from an older two-bot setup, this also removes the commands from the retired bot):
+After deploying, register the club commands on `Flushing Riichi Club`, including `/shuffle` and `/signup-channel` (if `DISCORD_PLAYER_BOT_TOKEN` is still set from an older two-bot setup, this also removes the club commands from the retired bot):
 
 ```bash
 curl -H "Authorization: Bearer $CRON_SECRET" -X POST \

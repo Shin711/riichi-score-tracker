@@ -35,6 +35,12 @@ import {
 } from "@/lib/discord/importCommand";
 import { isImportControlId } from "@/lib/discord/importDraft";
 import { handlePlayerAutocomplete, handlePlayerCommand } from "@/lib/discord/playerCommand";
+import { isShuffleControlId, SHUFFLE_COMMAND_NAME } from "@/lib/discord/shuffle";
+import { handleShuffleButton, handleShuffleCommand } from "@/lib/discord/shuffleCommand";
+import {
+  handleSignupChannelCommand,
+  SIGNUP_CHANNEL_COMMAND_NAME,
+} from "@/lib/discord/signupChannel";
 import { decideGameChange } from "@/lib/imports/changeRequests";
 import { parseCount, parseScore, type AnswerMode } from "@/lib/quiz/answer";
 import { withFuBreakdown } from "@/lib/quiz/fu";
@@ -118,10 +124,15 @@ export async function POST(req: Request) {
     }
 
     if (interaction.type === InteractionType.ApplicationCommand) {
+      const commandName = interaction.data?.name;
       const response =
-        interaction.data?.name === IMPORT_COMMAND_NAME
+        commandName === IMPORT_COMMAND_NAME
           ? await handleImportCommand(interaction, new URL(req.url).origin)
-          : await handlePlayerCommand(interaction);
+          : commandName === SHUFFLE_COMMAND_NAME
+            ? await handleShuffleCommand(interaction)
+            : commandName === SIGNUP_CHANNEL_COMMAND_NAME
+              ? await handleSignupChannelCommand(interaction)
+              : await handlePlayerCommand(interaction);
       console.log("[discord] command", {
         command: interaction.data?.name,
         user: interactionUser(interaction)?.id,
@@ -133,8 +144,14 @@ export async function POST(req: Request) {
 
     if (interaction.type === InteractionType.MessageComponent) {
       const response = await handleButton(interaction);
-      console.log("[quiz] button", {
-        customId: interaction.data?.custom_id,
+      const customId = interaction.data?.custom_id ?? "";
+      const buttonKind = isShuffleControlId(customId)
+        ? "shuffle"
+        : isImportControlId(customId)
+          ? "import"
+          : "quiz";
+      console.log(`[${buttonKind}] button`, {
+        customId,
         user: interactionUser(interaction)?.id,
         region: process.env.VERCEL_REGION ?? "local",
         ms: Date.now() - started,
@@ -176,6 +193,7 @@ export async function POST(req: Request) {
 }
 
 async function handleButton(interaction: Interaction) {
+  if (isShuffleControlId(interaction.data?.custom_id)) return handleShuffleButton(interaction);
   if (isImportControlId(interaction.data?.custom_id)) return handleImportButton(interaction);
 
   const changeRequest = parseChangeRequestCustomId(interaction.data?.custom_id ?? "");

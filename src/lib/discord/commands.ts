@@ -1,4 +1,6 @@
 import { DiscordBotError, botJson, getBotApplicationId } from "@/lib/discord/bot";
+import { SHUFFLE_COMMAND } from "@/lib/discord/shuffle";
+import { SIGNUP_CHANNEL_COMMAND } from "@/lib/discord/signupChannel";
 
 /**
  * `/player` as Discord's command payload.
@@ -38,7 +40,12 @@ export const IMPORT_COMMAND = {
 } as const;
 
 /** Every command the club bot owns; registration replaces exactly these. */
-export const CLUB_COMMANDS = [PLAYER_COMMAND, IMPORT_COMMAND] as const;
+export const CLUB_COMMANDS = [
+  PLAYER_COMMAND,
+  IMPORT_COMMAND,
+  SHUFFLE_COMMAND,
+  SIGNUP_CHANNEL_COMMAND,
+] as const;
 const CLUB_COMMAND_NAMES = new Set<string>(CLUB_COMMANDS.map((command) => command.name));
 
 type ListedCommand = {

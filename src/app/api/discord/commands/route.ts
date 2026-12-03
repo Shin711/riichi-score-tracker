@@ -52,9 +52,10 @@ async function resolveClubGuildId(
 }
 
 /**
- * Registers `/player` and `/import` on the consolidated `Flushing Riichi Club`
- * bot (`DISCORD_BOT_TOKEN`), syncs its Discord display name, checks channel
- * permissions, and cleans up any leftover commands on `DISCORD_PLAYER_BOT_TOKEN`.
+ * Registers the Flushing Riichi Club commands (`/player`, `/import`, `/shuffle`,
+ * `/signup-channel`) on `DISCORD_BOT_TOKEN`, syncs its Discord display name,
+ * checks channel permissions, and cleans up leftover copies of those commands
+ * on `DISCORD_PLAYER_BOT_TOKEN`.
  *
  * Passing `?retireLegacy=1` also removes the retired second bot from the guild
  * and deletes the legacy leaderboard/game-log webhooks once channel access is

@@ -176,11 +176,11 @@ export type Interaction = {
     components?: SubmittedComponent[];
     options?: InteractionOption[];
   };
-  message?: { id?: string };
+  message?: { id?: string; content?: string; channel_id?: string };
   /** Where the button was clicked. Only people who can see a channel can click in it. */
   channel_id?: string;
   guild_id?: string;
-  member?: { user?: InteractionUser };
+  member?: { user?: InteractionUser; permissions?: string };
   user?: InteractionUser;
 };
 

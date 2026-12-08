@@ -1,6 +1,6 @@
 # Discord `/player` and `/import` commands
 
-The **`Flushing Riichi Club`** bot (`DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY`) registers its guild slash commands alongside the daily quiz, game approvals, leaderboard, and game log. `/player` and `/import` are below. The same registration also publishes `/shuffle` (deal online tables) and `/signup-channel` (where event rosters are posted). Event Interested taps are watched by `discord-gateway/` using this same bot token.
+The **`Flushing Riichi Club`** bot (`DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY`) registers its guild slash commands alongside the daily quiz, game approvals, leaderboard, and game log. `/player` and `/import` are below. The same registration also publishes `/shuffle` (deal online or in-person tables) and `/signup-channel` (where event rosters are posted). Event Interested taps are watched by `discord-gateway/` using this same bot token.
 
 - **`/player`** — shows one roster player's stats for the current leaderboard month (US Eastern):
   - **Rank & rating** — exact leaderboard standing, net points, and per-game average
@@ -70,6 +70,10 @@ In the club server:
 ```text
 /player name:Alice
 /import game:<Mahjong Soul log link>
+/shuffle
+/shuffle where:In person
 ```
 
 The `name` field suggests roster names as you type. An unknown name gets a private reply.
+
+`/shuffle` posts a Join list and deals tables of 4. Leave `where` blank for Online (it pings the Online role). Set `where` to In person for the same seating at the club (it pings the IRL role). `role` overrides that ping, and `ping: False` posts a quiet list. After this deploy, register commands again so Discord shows `where`.

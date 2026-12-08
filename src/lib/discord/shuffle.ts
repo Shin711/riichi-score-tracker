@@ -59,7 +59,7 @@ export const SHUFFLE_COMMAND = {
     {
       type: 5,
       name: "ping",
-      description: "Ping that role. Turn this off for a quiet signup.",
+      description: "Ping that role. Off unless you turn this on.",
       required: false,
     },
   ],

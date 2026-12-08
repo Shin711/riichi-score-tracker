@@ -35,6 +35,9 @@ describe("shuffle", () => {
     assert.match(SHUFFLE_COMMAND.description, /Online/);
     assert.match(SHUFFLE_COMMAND.description, /in-person/);
     assert.ok(SHUFFLE_COMMAND.description.length <= 100);
+    const ping = SHUFFLE_COMMAND.options.find((option) => option.name === "ping");
+    assert.ok(ping);
+    assert.match(ping.description, /unless you turn this on/);
     const where = SHUFFLE_COMMAND.options.find((option) => option.name === "where");
     assert.ok(where && "choices" in where);
     assert.deepEqual(
@@ -264,8 +267,13 @@ describe("/shuffle command", () => {
     assert.match(String(unknown.data.content), /^Shuffle time\n/);
   });
 
-  it("pings a chosen role on an in-person signup without a role lookup", async () => {
-    const reply = replyOf(
+  it("stays quiet until ping is turned on", async () => {
+    const online = replyOf(await handleShuffleCommand(shuffleInteraction([])));
+    assert.match(String(online.data.content), /^Shuffle time\n/);
+    assert.doesNotMatch(String(online.data.content), /<@&/);
+    assert.deepEqual(online.data.allowed_mentions, { parse: [] });
+
+    const irl = replyOf(
       await handleShuffleCommand(
         shuffleInteraction([
           { name: "where", type: 3, value: "irl" },
@@ -273,8 +281,34 @@ describe("/shuffle command", () => {
         ])
       )
     );
-    assert.match(String(reply.data.content), /^<@&99> in-person shuffle time\n/);
-    assert.deepEqual(reply.data.allowed_mentions, { parse: [], roles: ["99"] });
+    assert.match(String(irl.data.content), /^In-person shuffle time\n/);
+    assert.doesNotMatch(String(irl.data.content), /<@&/);
+    assert.deepEqual(irl.data.allowed_mentions, { parse: [] });
+  });
+
+  it("pings a chosen role only when ping is on", async () => {
+    const irl = replyOf(
+      await handleShuffleCommand(
+        shuffleInteraction([
+          { name: "where", type: 3, value: "irl" },
+          { name: "role", type: 8, value: "99" },
+          { name: "ping", type: 5, value: true },
+        ])
+      )
+    );
+    assert.match(String(irl.data.content), /^<@&99> in-person shuffle time\n/);
+    assert.deepEqual(irl.data.allowed_mentions, { parse: [], roles: ["99"] });
+
+    const online = replyOf(
+      await handleShuffleCommand(
+        shuffleInteraction([
+          { name: "role", type: 8, value: "42" },
+          { name: "ping", type: 5, value: true },
+        ])
+      )
+    );
+    assert.match(String(online.data.content), /^<@&42> shuffle time\n/);
+    assert.deepEqual(online.data.allowed_mentions, { parse: [], roles: ["42"] });
   });
 });
 

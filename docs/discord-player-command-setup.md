@@ -76,4 +76,4 @@ In the club server:
 
 The `name` field suggests roster names as you type. An unknown name gets a private reply.
 
-`/shuffle` posts a Join list and deals tables of 4. Leave `where` blank for Online (it pings the Online role). Set `where` to In person for the same seating at the club (it pings the IRL role). `role` overrides that ping, and `ping: False` posts a quiet list. After this deploy, register commands again so Discord shows `where`.
+`/shuffle` posts a Join list and deals tables of 4. Leave `where` blank for Online. Set `where` to In person for the same seating at the club. `ping` stays off until you turn it on. With `ping: True`, Online pings the Online role and In person pings the IRL role. `role` overrides that ping. After this deploy, register commands again so Discord shows `where`.

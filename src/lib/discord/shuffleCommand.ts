@@ -123,7 +123,7 @@ export async function handleShuffleCommand(interaction: Interaction): Promise<Re
   const venue = parseShuffleVenue(
     interaction.data?.options?.find((option) => option.name === "where")?.value
   );
-  const ping = commandBool(interaction, "ping", true);
+  const ping = commandBool(interaction, "ping", false);
   let mention: string | null = null;
   let allowedMentions: DiscordMessagePayload["allowed_mentions"] = { parse: [] };
   if (ping) {

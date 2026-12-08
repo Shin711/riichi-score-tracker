@@ -1,6 +1,7 @@
 /**
- * Online shuffle: Join builds a list, Deal groups splits it into tables of 4.
+ * Shuffle signup: Join builds a list, Deal groups splits it into tables of 4.
  *
+ * Online and in person use the same seating. The button id says which one.
  * The list lives in the message text so a click on any server can update it.
  * These helpers stay free of Discord HTTP so the interactions route can load
  * them on a cold start.
@@ -13,21 +14,52 @@ export const TABLE_SIZE = 4;
 export const JOINED_MARK = "\n\nJoined (";
 const USER_MENTION = /<@(\d+)>/g;
 
+export type ShuffleVenue = "online" | "irl";
+
+const VENUE_PREFIX: Record<ShuffleVenue, string> = {
+  online: "online-shuffle",
+  irl: "irl-shuffle",
+};
+
+export function parseShuffleVenue(value: unknown): ShuffleVenue {
+  return value === "irl" ? "irl" : "online";
+}
+
+/** Guild role looked up when `/shuffle` pings and no role was chosen. */
+export function defaultRoleName(venue: ShuffleVenue): string {
+  return venue === "irl" ? "irl" : "online";
+}
+
+/** Shown when that role does not exist, so the signup still names the venue. */
+export function missingRoleMention(venue: ShuffleVenue): string {
+  return venue === "irl" ? "@IRL" : "@Online";
+}
+
 export const SHUFFLE_COMMAND = {
   name: SHUFFLE_COMMAND_NAME,
-  description: "Post an Online shuffle signup",
+  description: "Post an Online or in-person shuffle signup",
   dm_permission: false,
   options: [
     {
+      type: 3,
+      name: "where",
+      description: "Online or in person (defaults to Online)",
+      required: false,
+      choices: [
+        { name: "Online", value: "online" },
+        { name: "In person", value: "irl" },
+      ],
+    },
+    {
       type: 8,
       name: "role",
-      description: "Role to ping (defaults to Online)",
+      description: "Role to ping (defaults to Online, or IRL in person)",
       required: false,
     },
     {
       type: 5,
       name: "ping",
-      description: "Ping that role. Turn this off for a quiet signup.",
+      description: "Ping that role. Off unless you turn this on.",
       required: false,
     },
   ],
@@ -67,8 +99,23 @@ export function render(tables: string[][], sitting: string[], total: number): st
   return parts.join("\n\n");
 }
 
-export function signupHeader(mention: string | null): string {
-  const opening = mention ? `${mention} shuffle time` : "Shuffle time";
+/** Same groups as online. In person adds a heading so the channel post is obvious. */
+export function renderGroups(
+  venue: ShuffleVenue,
+  tables: string[][],
+  sitting: string[],
+  total: number
+): string {
+  const body = render(tables, sitting, total);
+  if (venue === "online") return body;
+  return `**In-person groups**\n\n${body}`;
+}
+
+export function signupHeader(mention: string | null, venue: ShuffleVenue = "online"): string {
+  let opening = venue === "irl" ? "In-person shuffle time" : "Shuffle time";
+  if (mention) {
+    opening = venue === "irl" ? `${mention} in-person shuffle time` : `${mention} shuffle time`;
+  }
   return `${opening}\nPress Join to play. Deal groups splits that list. It does not sign you up.`;
 }
 
@@ -90,7 +137,8 @@ export function toggle(ids: readonly string[], userId: string): { ids: string[];
   return { ids: [...ids, userId], joined: true };
 }
 
-export function shuffleButtons() {
+export function shuffleButtons(venue: ShuffleVenue = "online") {
+  const prefix = VENUE_PREFIX[venue];
   return [
     {
       type: ComponentType.ActionRow,
@@ -99,20 +147,25 @@ export function shuffleButtons() {
           type: ComponentType.Button,
           style: ButtonStyle.Primary,
           label: "Join",
-          custom_id: "online-shuffle:join",
+          custom_id: `${prefix}:join`,
         },
         {
           type: ComponentType.Button,
           style: ButtonStyle.Secondary,
           label: "Deal groups",
-          custom_id: "online-shuffle:deal",
+          custom_id: `${prefix}:deal`,
         },
       ],
     },
   ];
 }
 
-export function confirmButtons(messageId: string, buttonJoin: boolean) {
+export function confirmButtons(
+  messageId: string,
+  buttonJoin: boolean,
+  venue: ShuffleVenue = "online"
+) {
+  const prefix = VENUE_PREFIX[venue];
   const flag = buttonJoin ? "1" : "0";
   return [
     {
@@ -122,13 +175,13 @@ export function confirmButtons(messageId: string, buttonJoin: boolean) {
           type: ComponentType.Button,
           style: ButtonStyle.Danger,
           label: "Deal now",
-          custom_id: `online-shuffle:confirm:${messageId}`,
+          custom_id: `${prefix}:confirm:${messageId}`,
         },
         {
           type: ComponentType.Button,
           style: ButtonStyle.Secondary,
           label: "Cancel",
-          custom_id: `online-shuffle:cancel:${messageId}:${flag}`,
+          custom_id: `${prefix}:cancel:${messageId}:${flag}`,
         },
       ],
     },
@@ -136,21 +189,34 @@ export function confirmButtons(messageId: string, buttonJoin: boolean) {
 }
 
 export type ShuffleControl =
-  | { action: "join" }
-  | { action: "deal" }
-  | { action: "confirm"; messageId: string }
-  | { action: "cancel"; messageId: string; buttonJoin: boolean };
+  | { action: "join"; venue: ShuffleVenue }
+  | { action: "deal"; venue: ShuffleVenue }
+  | { action: "confirm"; messageId: string; venue: ShuffleVenue }
+  | { action: "cancel"; messageId: string; buttonJoin: boolean; venue: ShuffleVenue };
+
+function controlPrefix(customId: string): { venue: ShuffleVenue; rest: string } | null {
+  for (const venue of ["online", "irl"] as const) {
+    const prefix = `${VENUE_PREFIX[venue]}:`;
+    if (customId.startsWith(prefix)) return { venue, rest: customId.slice(prefix.length) };
+  }
+  return null;
+}
 
 export function isShuffleControlId(customId: string | undefined): boolean {
-  return typeof customId === "string" && customId.startsWith("online-shuffle:");
+  return typeof customId === "string" && controlPrefix(customId) !== null;
 }
 
 export function parseShuffleId(customId: string): ShuffleControl | null {
-  if (customId === "online-shuffle:join") return { action: "join" };
-  if (customId === "online-shuffle:deal") return { action: "deal" };
-  const confirm = /^online-shuffle:confirm:(\d+)$/.exec(customId);
-  if (confirm) return { action: "confirm", messageId: confirm[1] };
-  const cancel = /^online-shuffle:cancel:(\d+):([01])$/.exec(customId);
-  if (cancel) return { action: "cancel", messageId: cancel[1], buttonJoin: cancel[2] === "1" };
+  const parsed = controlPrefix(customId);
+  if (!parsed) return null;
+  const { venue, rest } = parsed;
+  if (rest === "join") return { action: "join", venue };
+  if (rest === "deal") return { action: "deal", venue };
+  const confirm = /^confirm:(\d+)$/.exec(rest);
+  if (confirm) return { action: "confirm", messageId: confirm[1], venue };
+  const cancel = /^cancel:(\d+):([01])$/.exec(rest);
+  if (cancel) {
+    return { action: "cancel", messageId: cancel[1], buttonJoin: cancel[2] === "1", venue };
+  }
   return null;
 }

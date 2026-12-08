@@ -1,6 +1,7 @@
 /**
  * `/shuffle` and its buttons for the Flushing Riichi Club bot.
  *
+ * `where` picks Online or In person. Both deal the same tables of 4.
  * Discord delivers these to the interactions endpoint, not to the gateway
  * process that watches event signups.
  */
@@ -26,9 +27,12 @@ import {
 import {
   confirmButtons,
   deal,
+  defaultRoleName,
   isShuffleControlId,
+  missingRoleMention,
   parseShuffleId,
-  render,
+  parseShuffleVenue,
+  renderGroups,
   JOINED_MARK,
   renderSignup,
   rosterIds,
@@ -36,10 +40,10 @@ import {
   signupHeader,
   toggle,
   SHUFFLE_COMMAND_NAME,
+  type ShuffleVenue,
 } from "@/lib/discord/shuffle";
 
 const THUMBS = "👍";
-const ONLINE_ROLE = "online";
 
 type Reply = Record<string, unknown>;
 
@@ -50,14 +54,14 @@ function commandBool(interaction: Interaction, name: string, fallback: boolean):
   return String(option.value) === "true";
 }
 
-async function onlineRoleId(guildId: string): Promise<string | null> {
+async function roleIdByName(guildId: string, roleName: string): Promise<string | null> {
   try {
     const roles = await botJson<Array<{ id?: string; name?: string }>>(
       `/guilds/${guildId}/roles`,
       { method: "GET" },
       "Discord rejected the role list"
     );
-    const role = roles.find((entry) => entry.name?.toLowerCase() === ONLINE_ROLE && entry.id);
+    const role = roles.find((entry) => entry.name?.toLowerCase() === roleName && entry.id);
     return role?.id ?? null;
   } catch (error) {
     console.error("[discord] shuffle role lookup failed", error);
@@ -79,10 +83,15 @@ async function playerIds(channelId: string, content: string, messageId: string):
   return { ids: fromThumbs, buttonJoin: false };
 }
 
-async function editSignup(channelId: string, messageId: string, content: string): Promise<boolean> {
+async function editSignup(
+  channelId: string,
+  messageId: string,
+  content: string,
+  venue: ShuffleVenue
+): Promise<boolean> {
   const payload: DiscordMessagePayload = {
     content,
-    components: shuffleButtons(),
+    components: shuffleButtons(venue),
     allowed_mentions: { parse: [] },
   };
   return editChannelMessage(channelId, messageId, payload);
@@ -111,32 +120,37 @@ export async function handleShuffleCommand(interaction: Interaction): Promise<Re
   const channelId = interaction.channel_id;
   if (!guildId || !channelId) return ephemeralReply("Use this in a server text channel.");
 
-  const ping = commandBool(interaction, "ping", true);
+  const venue = parseShuffleVenue(
+    interaction.data?.options?.find((option) => option.name === "where")?.value
+  );
+  const ping = commandBool(interaction, "ping", false);
   let mention: string | null = null;
   let allowedMentions: DiscordMessagePayload["allowed_mentions"] = { parse: [] };
   if (ping) {
     const chosen = interaction.data?.options?.find((option) => option.name === "role")?.value;
     const roleId =
-      typeof chosen === "string" && /^\d+$/.test(chosen) ? chosen : await onlineRoleId(guildId);
+      typeof chosen === "string" && /^\d+$/.test(chosen)
+        ? chosen
+        : await roleIdByName(guildId, defaultRoleName(venue));
     if (roleId) {
       mention = `<@&${roleId}>`;
       allowedMentions = { parse: [], roles: [roleId] };
     } else {
-      mention = "@Online";
+      mention = missingRoleMention(venue);
     }
   }
 
   return {
     type: InteractionResponseType.ChannelMessageWithSource,
     data: {
-      content: renderSignup(signupHeader(mention), []),
-      components: shuffleButtons(),
+      content: renderSignup(signupHeader(mention, venue), []),
+      components: shuffleButtons(venue),
       allowed_mentions: allowedMentions,
     },
   };
 }
 
-async function handleJoin(interaction: Interaction): Promise<Reply> {
+async function handleJoin(interaction: Interaction, venue: ShuffleVenue): Promise<Reply> {
   const user = interactionUser(interaction);
   const channelId = interaction.channel_id;
   const messageId = interaction.message?.id;
@@ -149,12 +163,12 @@ async function handleJoin(interaction: Interaction): Promise<Reply> {
   if (!ids) return ephemeralReply("This signup uses 👍. Add one to join.");
   const next = toggle(ids, user.id);
   const header = message.content.split(JOINED_MARK, 1)[0];
-  const edited = await editSignup(channelId, messageId, renderSignup(header, next.ids));
+  const edited = await editSignup(channelId, messageId, renderSignup(header, next.ids), venue);
   if (!edited) return ephemeralReply("Could not update the list.");
   return ephemeralReply(next.joined ? "You're in." : "You're out.");
 }
 
-async function handleDeal(interaction: Interaction): Promise<Reply> {
+async function handleDeal(interaction: Interaction, venue: ShuffleVenue): Promise<Reply> {
   const channelId = interaction.channel_id;
   const messageId = interaction.message?.id;
   if (!channelId || !messageId) return ephemeralReply("Missing the shuffle message.");
@@ -171,18 +185,23 @@ async function handleDeal(interaction: Interaction): Promise<Reply> {
   }
   const noun = players.ids.length === 1 ? "person" : "people";
   const how = players.buttonJoin ? "pressed Join" : "added 👍";
+  const lead = venue === "irl" ? "In-person shuffle. " : "";
   return {
     type: InteractionResponseType.ChannelMessageWithSource,
     data: {
       flags: MessageFlags.Ephemeral,
-      content: `This splits ${players.ids.length} ${noun} who ${how}. It does not add you.`,
-      components: confirmButtons(messageId, players.buttonJoin),
+      content: `${lead}This splits ${players.ids.length} ${noun} who ${how}. It does not add you.`,
+      components: confirmButtons(messageId, players.buttonJoin, venue),
       allowed_mentions: { parse: [] },
     },
   };
 }
 
-async function postGroups(interaction: Interaction, messageId: string): Promise<void> {
+async function postGroups(
+  interaction: Interaction,
+  messageId: string,
+  venue: ShuffleVenue
+): Promise<void> {
   const channelId = interaction.channel_id;
   const guildId = interaction.guild_id;
   if (!channelId || !guildId) {
@@ -199,7 +218,9 @@ async function postGroups(interaction: Interaction, messageId: string): Promise<
     const ids = players?.ids ?? [];
     const names = await displayNames(guildId, ids);
     const { tables, sitting } = deal(names);
-    await postChannelMessage(channelId, { content: render(tables, sitting, names.length) });
+    await postChannelMessage(channelId, {
+      content: renderGroups(venue, tables, sitting, names.length),
+    });
     await editOriginal(interaction, { content: "Groups posted.", components: [] });
   } catch (error) {
     console.error("[discord] shuffle deal failed", error);
@@ -213,8 +234,8 @@ export async function handleShuffleButton(interaction: Interaction): Promise<Rep
   const control = parseShuffleId(customId);
   if (!control) return ephemeralReply("That button is no longer valid.");
 
-  if (control.action === "join") return handleJoin(interaction);
-  if (control.action === "deal") return handleDeal(interaction);
+  if (control.action === "join") return handleJoin(interaction, control.venue);
+  if (control.action === "deal") return handleDeal(interaction, control.venue);
   if (control.action === "cancel") {
     const hint = control.buttonJoin ? "Press Join to play." : "Add a 👍 to join.";
     return {
@@ -227,7 +248,7 @@ export async function handleShuffleButton(interaction: Interaction): Promise<Rep
     return ephemeralReply("Discord didn't send what's needed to deal. Try again.");
   }
   const messageId = control.messageId;
-  after(() => postGroups(interaction, messageId));
+  after(() => postGroups(interaction, messageId, control.venue));
   return {
     type: InteractionResponseType.DeferredChannelMessageWithSource,
     data: { flags: MessageFlags.Ephemeral },
